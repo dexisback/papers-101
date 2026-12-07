@@ -3,6 +3,7 @@ package chunkserver
 import (
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/dexisback/papers-101/gfs/internal/common"
@@ -19,11 +20,18 @@ type Options struct {
 }
 
 type ChunkServer struct {
-	cfg   common.Config
-	opts  Options
-	srv   *rpc.Server
-	store *store
-	done  chan struct{}
+	cfg       common.Config
+	opts      Options
+	srv       *rpc.Server
+	store     *store
+	done      chan struct{}
+	closeOnce sync.Once
+
+	pushed *pushBuffer //data pushed by clients, waiting for a write
+
+	mu      sync.Mutex
+	leases  map[common.ChunkHandle]*lease //chunks this server is primary for
+	applied map[common.ChunkHandle]uint64 //last serial applied per chunk, as a secondary
 }
 
 func New(cfg common.Config, opts Options) (*ChunkServer, error) {
@@ -38,10 +46,24 @@ func New(cfg common.Config, opts Options) (*ChunkServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	cs := &ChunkServer{cfg: cfg, opts: opts, srv: srv, store: st, done: make(chan struct{})}
+	cs := &ChunkServer{
+		cfg:     cfg,
+		opts:    opts,
+		srv:     srv,
+		store:   st,
+		done:    make(chan struct{}),
+		pushed:  newPushBuffer(),
+		leases:  make(map[common.ChunkHandle]*lease),
+		applied: make(map[common.ChunkHandle]uint64),
+	}
 
 	rpc.Handle(srv, rpc.MethodCreateChunk, cs.createChunk)
 	rpc.Handle(srv, rpc.MethodReadChunk, cs.readChunk)
+	rpc.Handle(srv, rpc.MethodGrantLease, cs.grantLease)
+	rpc.Handle(srv, rpc.MethodUpdateVersion, cs.updateVersion)
+	rpc.Handle(srv, rpc.MethodPushData, cs.pushData)
+	rpc.Handle(srv, rpc.MethodWriteChunk, cs.writeChunk)
+	rpc.Handle(srv, rpc.MethodApplyMutation, cs.applyMutation)
 	return cs, nil
 }
 
@@ -56,9 +78,14 @@ func (cs *ChunkServer) Serve() error {
 	return cs.srv.Serve()
 }
 
+// Close is safe to call more than once; only the first call does anything.
 func (cs *ChunkServer) Close() error {
-	close(cs.done)
-	return cs.srv.Close()
+	var err error
+	cs.closeOnce.Do(func() {
+		close(cs.done)
+		err = cs.srv.Close()
+	})
+	return err
 }
 
 func (cs *ChunkServer) heartbeatLoop() {
@@ -69,6 +96,7 @@ func (cs *ChunkServer) heartbeatLoop() {
 		select {
 		case <-ticker.C:
 			cs.sendHeartbeat()
+			cs.pushed.expire()
 		case <-cs.done:
 			return
 		}
@@ -77,14 +105,19 @@ func (cs *ChunkServer) heartbeatLoop() {
 
 func (cs *ChunkServer) sendHeartbeat() {
 	req := &rpc.HeartbeatReq{
-		Addr:      cs.Addr(),
-		Rack:      cs.opts.Rack,
-		FreeBytes: max(0, cs.opts.Capacity-cs.store.used()),
-		Chunks:    cs.store.list(),
+		Addr:        cs.Addr(),
+		Rack:        cs.opts.Rack,
+		FreeBytes:   max(0, cs.opts.Capacity-cs.store.used()),
+		Chunks:      cs.store.list(),
+		ExtendLease: cs.leasesToExtend(),
 	}
 	var resp rpc.HeartbeatResp
 	if err := rpc.Call(cs.opts.MasterAddr, rpc.MethodHeartbeat, req, &resp); err != nil {
 		slog.Warn("heartbeat failed", "server", cs.Addr(), "err", err)
+		return
+	}
+	for _, h := range resp.LeaseExtended {
+		cs.extendLease(h, resp.LeaseDuration)
 	}
 }
 
@@ -102,5 +135,3 @@ func (cs *ChunkServer) readChunk(req *rpc.ReadChunkReq) (*rpc.ReadChunkResp, err
 	}
 	return &rpc.ReadChunkResp{Data: data}, nil
 }
-
-//TODO: ⚠️⚠️calling close should only be allowed once. if done twice, it causes panic. make safeguard for this⚠️⚠️⚠️"
