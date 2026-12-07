@@ -1,0 +1,122 @@
+package client
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dexisback/papers-101/gfs/internal/common"
+	"github.com/dexisback/papers-101/gfs/internal/rpc"
+)
+
+const cacheTTL = time.Minute //how long a cached chunk location stays trusted.
+
+// chunkKey is the question that the client asks the master : "for this file, which chunk is number N? "
+type chunkKey struct {
+	path  string
+	index int64
+}
+
+// master's ans, also when we stop trusting master
+type chunkLocations struct {
+	handle   common.ChunkHandle
+	replicas []common.ServerAddr
+	expires  time.Time
+}
+
+type Client struct {
+	cfg    common.Config
+	master string //master's address . like 127.0.0.1:7000 or smth
+	id     string
+	seq    atomic.Uint64
+
+	mu    sync.Mutex
+	cache map[chunkKey]chunkLocations //chunklocation map. mutex because plain map is not safe for concurrent use in go
+}
+
+func New(cfg common.Config, masterAddr string) *Client {
+	var b [6]byte
+	rand.Read(b[:])
+	return &Client{
+		cfg:    cfg,
+		master: masterAddr,
+		id:     hex.EncodeToString(b[:]),
+		cache:  make(map[chunkKey]chunkLocations),
+	}
+}
+
+//---namespace operations:---
+
+func (c *Client) Create(path string) error {
+	return rpc.Call(c.master, rpc.MethodCreateFile, &rpc.CreateFileReq{Path: path}, nil)
+}
+
+func (c *Client) Delete(path string) error {
+	return rpc.Call(c.master, rpc.MethodDeleteFile, &rpc.DeleteFileReq{Path: path}, nil)
+}
+
+func (c *Client) List(prefix string) ([]string, error) {
+	var resp rpc.ListFilesResp
+	if err := rpc.Call(c.master, rpc.MethodListFiles, &rpc.ListFilesReq{Prefix: prefix}, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Paths, nil
+}
+
+//-------
+
+// numChunks asks the master how many chunks a file has.
+// why? because the master does NOT track exact byte length,
+// so Read uses this to know where the file ends, and Write uses it as a checker for ki does this file exist or no
+func (c *Client) numChunks(path string) (int64, error) {
+	var resp rpc.GetFileInfoResp
+	if err := rpc.Call(c.master, rpc.MethodGetFileInfo, &rpc.GetFileInfoReq{Path: path}, &resp); err != nil {
+		return 0, err
+	}
+	return resp.NumChunks, nil
+}
+
+// locate returns the replicas of 1 chunk, asking the master again only when the answer is alr not cached.
+func (c *Client) locate(path string, index int64) (chunkLocations, error) {
+	key := chunkKey{path, index}
+
+	// 1. Cache hit? Lock only around the map access, not the network call below.
+	c.mu.Lock()
+	loc, ok := c.cache[key]
+	c.mu.Unlock()
+	if ok && time.Now().Before(loc.expires) {
+		return loc, nil
+	}
+
+	// 2. Miss or expired: ask the master.
+	var resp rpc.GetChunkLocationsResp
+	req := &rpc.GetChunkLocationsReq{Path: path, ChunkIndex: index}
+	if err := rpc.Call(c.master, rpc.MethodGetLocations, req, &resp); err != nil {
+		return chunkLocations{}, err
+	}
+
+	// 3. Remember the answer for cacheTTL.
+	loc = chunkLocations{
+		handle:   resp.Handle,
+		replicas: resp.Replicas,
+		expires:  time.Now().Add(cacheTTL),
+	}
+	c.mu.Lock()
+	c.cache[key] = loc
+	c.mu.Unlock()
+	return loc, nil
+}
+
+// we drop a stale cache entry using forget. so the next locate() goes back to the master for a fresh list
+func (c *Client) forget(path string, index int64) {
+	c.mu.Lock()
+	delete(c.cache, chunkKey{path, index})
+	c.mu.Unlock()
+}
+
+func (c *Client) nextDataID() string {
+	return fmt.Sprintf("%s-%d", c.id, c.seq.Add(1))
+}
