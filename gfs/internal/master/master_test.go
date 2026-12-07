@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dexisback/papers-101/gfs/internal/common"
-	"github.com/dexisback/papers-101/gfs/internal/rpc"
+	"gfs/internal/common"
+	"gfs/internal/rpc"
 )
 
 func startFakeChunkServer(t *testing.T) common.ServerAddr {
@@ -15,6 +15,8 @@ func startFakeChunkServer(t *testing.T) common.ServerAddr {
 		t.Fatal(err)
 	}
 	rpc.Handle(srv, rpc.MethodCreateChunk, func(*rpc.CreateChunkReq) (*rpc.Empty, error) { return nil, nil })
+	rpc.Handle(srv, rpc.MethodUpdateVersion, func(*rpc.UpdateVersionReq) (*rpc.Empty, error) { return nil, nil })
+	rpc.Handle(srv, rpc.MethodGrantLease, func(*rpc.GrantLeaseReq) (*rpc.Empty, error) { return nil, nil })
 	go srv.Serve()
 	t.Cleanup(func() { srv.Close() })
 	return common.ServerAddr(srv.Addr())
@@ -24,6 +26,7 @@ func startMaster(t *testing.T) *Master {
 	t.Helper()
 	cfg := common.TestConfig()
 	cfg.HeartbeatInterval = time.Second
+	cfg.LeaseDuration = 500 * time.Millisecond
 	m, err := New(cfg, "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -72,11 +75,8 @@ func TestNamespace(t *testing.T) {
 
 func TestAllocateAndLocations(t *testing.T) {
 	m := startMaster(t)
-	var servers []common.ServerAddr
 	for i := 0; i < 4; i++ {
-		a := startFakeChunkServer(t)
-		servers = append(servers, a)
-		heartbeat(t, m, a)
+		heartbeat(t, m, startFakeChunkServer(t))
 	}
 	rpc.Call(m.Addr(), rpc.MethodCreateFile, &rpc.CreateFileReq{Path: "/f"}, nil)
 
@@ -106,5 +106,91 @@ func TestAllocateAndLocations(t *testing.T) {
 	rpc.Call(m.Addr(), rpc.MethodGetLocations, req, &loc)
 	if len(loc.Replicas) != 2 {
 		t.Fatalf("a server that stops reporting a chunk should lose it, got %v", loc.Replicas)
+	}
+}
+
+func TestFindLeaseHolder(t *testing.T) {
+	m := startMaster(t)
+	for i := 0; i < 3; i++ {
+		heartbeat(t, m, startFakeChunkServer(t))
+	}
+	rpc.Call(m.Addr(), rpc.MethodCreateFile, &rpc.CreateFileReq{Path: "/f"}, nil)
+	req := &rpc.FindLeaseHolderReq{Path: "/f", ChunkIndex: 0}
+
+	var first rpc.FindLeaseHolderResp
+	if err := rpc.Call(m.Addr(), rpc.MethodFindLeaseHolder, req, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Primary == "" || len(first.Secondaries) != 2 || first.Version != initialVersion+1 {
+		t.Fatalf("first grant = %+v", first)
+	}
+
+	var again rpc.FindLeaseHolderResp
+	rpc.Call(m.Addr(), rpc.MethodFindLeaseHolder, req, &again)
+	if again.Primary != first.Primary || again.Version != first.Version {
+		t.Fatalf("a valid lease must be reused: %+v then %+v", first, again)
+	}
+
+	time.Sleep(600 * time.Millisecond)
+	var renewed rpc.FindLeaseHolderResp
+	rpc.Call(m.Addr(), rpc.MethodFindLeaseHolder, req, &renewed)
+	if renewed.Version != first.Version+1 {
+		t.Fatalf("a new lease must bump the version: %d then %d", first.Version, renewed.Version)
+	}
+
+	var skip rpc.FindLeaseHolderResp
+	if err := rpc.Call(m.Addr(), rpc.MethodFindLeaseHolder, &rpc.FindLeaseHolderReq{Path: "/f", ChunkIndex: 5}, &skip); err == nil {
+		t.Fatal("skipping past the end of the file should fail")
+	}
+}
+
+func TestLeaseExtension(t *testing.T) {
+	m := startMaster(t)
+	for i := 0; i < 3; i++ {
+		heartbeat(t, m, startFakeChunkServer(t))
+	}
+	rpc.Call(m.Addr(), rpc.MethodCreateFile, &rpc.CreateFileReq{Path: "/f"}, nil)
+	req := &rpc.FindLeaseHolderReq{Path: "/f", ChunkIndex: 0}
+	var first rpc.FindLeaseHolderResp
+	rpc.Call(m.Addr(), rpc.MethodFindLeaseHolder, req, &first)
+
+	time.Sleep(300 * time.Millisecond)
+	hb := &rpc.HeartbeatReq{Addr: first.Primary, FreeBytes: 1 << 30, ExtendLease: []common.ChunkHandle{first.Handle}}
+	var resp rpc.HeartbeatResp
+	if err := rpc.Call(m.Addr(), rpc.MethodHeartbeat, hb, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.LeaseExtended) != 1 {
+		t.Fatalf("lease was not extended: %+v", resp)
+	}
+
+	time.Sleep(300 * time.Millisecond)
+	var later rpc.FindLeaseHolderResp
+	rpc.Call(m.Addr(), rpc.MethodFindLeaseHolder, req, &later)
+	if later.Version != first.Version {
+		t.Fatalf("an extended lease must not bump the version: %d then %d", first.Version, later.Version)
+	}
+}
+
+func TestMasterAdoptsHigherVersion(t *testing.T) {
+	m := startMaster(t)
+	var addrs []common.ServerAddr
+	for i := 0; i < 3; i++ {
+		a := startFakeChunkServer(t)
+		addrs = append(addrs, a)
+		heartbeat(t, m, a)
+	}
+	rpc.Call(m.Addr(), rpc.MethodCreateFile, &rpc.CreateFileReq{Path: "/f"}, nil)
+	h, err := m.allocateChunk("/f", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	heartbeat(t, m, addrs[0], rpc.ChunkInfo{Handle: h, Version: 9})
+	m.mu.RLock()
+	got := m.chunks[h].version
+	m.mu.RUnlock()
+	if got != 9 {
+		t.Fatalf("master kept version %d", got)
 	}
 }

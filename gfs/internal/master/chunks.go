@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
+	"time"
 
 	"github.com/dexisback/papers-101/gfs/internal/common"
 	"github.com/dexisback/papers-101/gfs/internal/rpc"
@@ -14,6 +16,15 @@ const initialVersion common.ChunkVersion = 1
 type chunk struct {
 	version  common.ChunkVersion
 	replicas map[common.ServerAddr]bool
+
+	primary     common.ServerAddr
+	secondaries []common.ServerAddr
+	leaseExpiry time.Time
+	grantMu     sync.Mutex //serialises lease grants for this chunk
+}
+
+func (c *chunk) hasLease() bool {
+	return c.primary != "" && time.Now().Before(c.leaseExpiry)
 }
 
 func (m *Master) getChunkLocations(req *rpc.GetChunkLocationsReq) (*rpc.GetChunkLocationsResp, error) {
@@ -29,14 +40,12 @@ func (m *Master) getChunkLocations(req *rpc.GetChunkLocationsReq) (*rpc.GetChunk
 	}
 	handle := f.chunks[req.ChunkIndex]
 	c := m.chunks[handle]
-	if len(c.replicas) == 0 {
+
+	replicas := m.liveReplicas(c)
+	if len(replicas) == 0 {
 		return nil, fmt.Errorf("chunk %d has no live replicas", handle)
 	}
-	resp := &rpc.GetChunkLocationsResp{Handle: handle, Version: c.version}
-	for addr := range c.replicas {
-		resp.Replicas = append(resp.Replicas, addr)
-	}
-	return resp, nil
+	return &rpc.GetChunkLocationsResp{Handle: handle, Version: c.version, Replicas: replicas}, nil
 }
 
 // allocateChunk appends a new chunk to the file at the given index and creates it on a set of chunkservers.

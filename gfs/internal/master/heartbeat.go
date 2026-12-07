@@ -15,21 +15,39 @@ type server struct {
 	chunks    map[common.ChunkHandle]bool
 }
 
+func (m *Master) alive(s *server) bool {
+	return time.Since(s.lastBeat) < 3*m.cfg.HeartbeatInterval
+}
+
 // liveservers returns servers that heartbeated recently. caller holds m.mu
 func (m *Master) liveServers() []*server {
 	var live []*server
 	for _, s := range m.servers {
-		if time.Since(s.lastBeat) < 3*m.cfg.HeartbeatInterval {
+		// if time.Since(s.lastBeat) < 3*m.cfg.HeartbeatInterval {
+		// 	live = append(live, s)
+		// }
+		if m.alive(s) {
 			live = append(live, s)
 		}
 	}
 	return live
 }
 
+func (m *Master) liveReplicas(c *chunk) []common.ServerAddr {
+	var addrs []common.ServerAddr
+	for addr := range c.replicas {
+		if s, ok := m.servers[addr]; ok && m.alive(s) {
+			addrs = append(addrs, addr)
+		}
+	}
+	return addrs
+}
+
 func (m *Master) heartbeat(req *rpc.HeartbeatReq) (*rpc.HeartbeatResp, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	now := time.Now()
 	s, ok := m.servers[req.Addr]
 	if !ok {
 		s = &server{addr: req.Addr, chunks: make(map[common.ChunkHandle]bool)}
@@ -37,14 +55,21 @@ func (m *Master) heartbeat(req *rpc.HeartbeatReq) (*rpc.HeartbeatResp, error) {
 	}
 	s.rack = req.Rack //set racks, freebytes, and lastbeat time
 	s.freeBytes = req.FreeBytes
-	s.lastBeat = time.Now()
+	s.lastBeat = now
 
 	reported := make(map[common.ChunkHandle]bool) //{chunkID : true/false}
 	for _, info := range req.Chunks {
 		c, ok := m.chunks[info.Handle]
-		if !ok || info.Version != c.version {
+		if !ok {
 			continue
 		}
+		if info.Version > c.version {
+			c.version = info.Version
+		}
+		if info.Version < c.version {
+			continue
+		}
+
 		c.replicas[req.Addr] = true
 		reported[info.Handle] = true
 	}
@@ -56,6 +81,13 @@ func (m *Master) heartbeat(req *rpc.HeartbeatReq) (*rpc.HeartbeatResp, error) {
 		}
 	}
 	s.chunks = reported
-
-	return &rpc.HeartbeatResp{LeaseDuration: m.cfg.LeaseDuration}, nil
+	resp := &rpc.HeartbeatResp{LeaseDuration: m.cfg.LeaseDuration}
+	for _, h := range req.ExtendLease {
+		c, ok := m.chunks[h]
+		if ok && c.primary == req.Addr && c.hasLease() {
+			c.leaseExpiry = now.Add(m.cfg.LeaseDuration)
+			resp.LeaseExtended = append(resp.LeaseExtended, h)
+		}
+	}
+	return resp, nil
 }

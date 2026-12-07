@@ -37,7 +37,9 @@ func New(cfg common.Config, addr string) (*Master, error) {
 	rpc.Handle(srv, rpc.MethodListFiles, m.listFiles)
 	rpc.Handle(srv, rpc.MethodGetFileInfo, m.getFileInfo)
 	rpc.Handle(srv, rpc.MethodGetLocations, m.getChunkLocations)
+	rpc.Handle(srv, rpc.MethodFindLeaseHolder, m.findLeaseHolder)
 	rpc.Handle(srv, rpc.MethodHeartbeat, m.heartbeat)
+
 	return m, nil
 }
 
