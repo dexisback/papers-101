@@ -91,3 +91,9 @@ func (m *Master) heartbeat(req *rpc.HeartbeatReq) (*rpc.HeartbeatResp, error) {
 	}
 	return resp, nil
 }
+
+func (m *Master) LiveServers() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.liveServers())
+}
