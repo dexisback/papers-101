@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"gfs/internal/common"
-	"gfs/internal/rpc"
+	"github.com/dexisback/papers-101/gfs/internal/common"
+	"github.com/dexisback/papers-101/gfs/internal/rpc"
 )
 
 func startFakeChunkServer(t *testing.T) common.ServerAddr {
