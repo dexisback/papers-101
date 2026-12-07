@@ -1,0 +1,102 @@
+package master
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/dexisback/papers-101/gfs/internal/common"
+	"github.com/dexisback/papers-101/gfs/internal/rpc"
+)
+
+const initialVersion common.ChunkVersion = 1
+
+type chunk struct {
+	version  common.ChunkVersion
+	replicas map[common.ServerAddr]bool
+}
+
+func (m *Master) getChunkLocations(req *rpc.GetChunkLocationsReq) (*rpc.GetChunkLocationsResp, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	f, ok := m.files[req.Path]
+	if !ok {
+		return nil, fmt.Errorf("%s not found", req.Path)
+	}
+	if req.ChunkIndex < 0 || req.ChunkIndex >= int64(len(f.chunks)) {
+		return nil, fmt.Errorf("%s has no chunk %d", req.Path, req.ChunkIndex)
+	}
+	handle := f.chunks[req.ChunkIndex]
+	c := m.chunks[handle]
+	if len(c.replicas) == 0 {
+		return nil, fmt.Errorf("chunk %d has no live replicas", handle)
+	}
+	resp := &rpc.GetChunkLocationsResp{Handle: handle, Version: c.version}
+	for addr := range c.replicas {
+		resp.Replicas = append(resp.Replicas, addr)
+	}
+	return resp, nil
+}
+
+// allocateChunk appends a new chunk to the file at the given index and creates it on a set of chunkservers.
+// note: if another caller alr did it, it returns their
+func (m *Master) allocateChunk(path string, index int64) (common.ChunkHandle, error) {
+	m.mu.Lock()
+	f, ok := m.files[path]
+	if !ok {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("%s not found", path)
+	}
+	if index < int64(len(f.chunks)) {
+		h := f.chunks[index]
+		m.mu.Unlock()
+		return h, nil
+	}
+	if index > int64(len(f.chunks)) {
+		m.mu.Unlock()
+		return 0, fmt.Errorf("%s has %d chunks, cannot allocate index %d", path, len(f.chunks), index)
+	}
+	targets := m.pickServers(m.cfg.ReplicationFactor)
+	m.nextHandle++
+	handle := m.nextHandle
+	m.mu.Unlock()
+
+	if len(targets) == 0 {
+		return 0, errors.New("no live chunkservers")
+	}
+
+	created := make(map[common.ServerAddr]bool)
+	for _, addr := range targets {
+		req := &rpc.CreateChunkReq{Handle: handle, Version: initialVersion}
+		if err := rpc.Call(string(addr), rpc.MethodCreateChunk, req, nil); err == nil {
+			created[addr] = true
+		}
+	}
+	if len(created) == 0 {
+		return 0, errors.New("could not create chunk on any chunkserver")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if index < int64(len(f.chunks)) {
+		return f.chunks[index], nil
+	}
+	m.chunks[handle] = &chunk{version: initialVersion, replicas: created}
+	f.chunks = append(f.chunks, handle)
+	return handle, nil
+}
+
+// pickServer returns up to n live chunkservers. and the emptiest server being the first one.
+func (m *Master) pickServers(n int) []common.ServerAddr {
+	live := m.liveServers()
+	sort.Slice(live, func(i, j int) bool { return live[i].freeBytes > live[j].freeBytes })
+	if len(live) > n {
+		live = live[:n]
+	}
+	addrs := make([]common.ServerAddr, len(live))
+	for i, s := range live {
+		addrs[i] = s.addr
+	}
+	return addrs
+}
