@@ -1,0 +1,3 @@
+[submodule "memecached"]
+	path = memecached
+	url = https://github.com/dexisback/memecached.git
