@@ -1,3 +1,6 @@
 [submodule "memecached"]
 	path = memecached
 	url = https://github.com/dexisback/memecached.git
+[submodule "raft-animation"]
+	path = raft-animation
+	url = https://github.com/dexisback/raft-animation.git
