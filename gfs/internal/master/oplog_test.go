@@ -113,7 +113,7 @@ func TestCheckpointThenReplay(t *testing.T) {
 	dir := t.TempDir()
 	m := startMasterIn(t, dir)
 	rpc.Call(m.Addr(), rpc.MethodCreateFile, &rpc.CreateFileReq{Path: "/before"}, nil)
-	if err := m.Checkpoint(); err != nil {
+	if err := m.checkpoint(); err != nil {
 		t.Fatal(err)
 	}
 	rpc.Call(m.Addr(), rpc.MethodCreateFile, &rpc.CreateFileReq{Path: "/after"}, nil)

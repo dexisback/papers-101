@@ -2,7 +2,6 @@ package chunkserver
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,21 +15,24 @@ import (
 type chunkMeta struct {
 	version common.ChunkVersion
 	length  int64
+	sums    []uint32
+	corrupt bool
 }
 
 // store is the whole on-disk collection. contains  dir = folder where everything lives and  chunkMeta
 type store struct {
-	dir  string
-	mu   sync.RWMutex
-	meta map[common.ChunkHandle]*chunkMeta
+	dir       string
+	blockSize int64
+	mu        sync.RWMutex
+	meta      map[common.ChunkHandle]*chunkMeta
 }
 
 // openStore runs once at startup and creats the directory "if needed".
-func openStore(dir string) (*store, error) {
+func openStore(dir string, blockSize int64) (*store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	s := &store{dir: dir, meta: make(map[common.ChunkHandle]*chunkMeta)}
+	s := &store{dir: dir, blockSize: blockSize, meta: make(map[common.ChunkHandle]*chunkMeta)}
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -58,7 +60,13 @@ func openStore(dir string) (*store, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.meta[h] = &chunkMeta{version: common.ChunkVersion(v), length: info.Size()} //build the store
+		m := &chunkMeta{version: common.ChunkVersion(v), length: info.Size()}
+		if m.sums, err = s.loadSums(h, m.length); err != nil {
+			return nil, fmt.Errorf("chunk %d: %w", h, err)
+		}
+
+		s.meta[h] = m //build the store
+
 	}
 	return s, nil
 
@@ -89,6 +97,11 @@ func (s *store) create(h common.ChunkHandle, v common.ChunkVersion) error {
 	if err := s.writeVersion(h, v); err != nil {
 		return err
 	}
+
+	if err := s.saveSums(h, nil); err != nil {
+		return err
+	}
+
 	s.meta[h] = &chunkMeta{version: v}
 	return nil
 }
@@ -128,12 +141,16 @@ func (s *store) setVersion(h common.ChunkHandle, v common.ChunkVersion) error {
 
 // read returns upto n bytes starting at off. reading at or past the end of the chunk will return you no data
 func (s *store) read(h common.ChunkHandle, off, n int64) ([]byte, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	m, ok := s.meta[h]
 	if !ok {
 		return nil, fmt.Errorf("chunk %d not found", h)
 	}
+	if m.corrupt {
+		return nil, fmt.Errorf("chunk %d is corrupt", h)
+	}
+
 	if off >= m.length {
 		return nil, nil
 	}
@@ -144,14 +161,22 @@ func (s *store) read(h common.ChunkHandle, off, n int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	buf := make([]byte, n)
-	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+
+	buf, err := s.readVerified(h, m, f, off, n)
+	if err != nil {
 		return nil, err
 	}
 	return buf, nil
+
+	// buf := make([]byte, n)
+	// if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+	// 	return nil, err
+	// }
+	// return buf, nil
 }
 
 // writeAt writes data at off, growing the chunk if need be. a gap before off reads back as zeroes
+// NOTE: now computes the new checksums BEFORE touching the file
 func (s *store) writeAt(h common.ChunkHandle, off int64, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -159,16 +184,25 @@ func (s *store) writeAt(h common.ChunkHandle, off int64, data []byte) error {
 	if !ok {
 		return fmt.Errorf("chunk %d not found", h)
 	}
-	f, err := os.OpenFile(s.chunkPath(h), os.O_WRONLY, 0o644)
+	if m.corrupt {
+		return fmt.Errorf("chunk %d is corrupt", h)
+	}
+	f, err := os.OpenFile(s.chunkPath(h), os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	sums, err := s.sumsAfterWrite(h, m, f, off, data)
+	if err != nil {
+		return err
+	}
+
 	if _, err := f.WriteAt(data, off); err != nil {
 		return err
 	}
 	m.length = max(m.length, off+int64(len(data)))
-	return nil
+	m.sums = sums
+	return s.saveSums(h, sums)
 }
 
 func (s *store) remove(h common.ChunkHandle) error {
@@ -182,12 +216,17 @@ func (s *store) remove(h common.ChunkHandle) error {
 	return os.Remove(s.chunkPath(h))
 }
 
+// changed: corrupt chunks are left out, so the master stops counting this server as a holder of the item
+
 func (s *store) list() []rpc.ChunkInfo {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	infos := make([]rpc.ChunkInfo, 0, len(s.meta))
 	for h, m := range s.meta {
+		if m.corrupt {
+			continue
+		}
 		infos = append(infos, rpc.ChunkInfo{Handle: h, Version: m.version, Length: m.length})
 	}
 	return infos

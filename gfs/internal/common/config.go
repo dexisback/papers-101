@@ -10,6 +10,7 @@ type Config struct {
 	LeaseDuration     time.Duration
 	HeartbeatInterval time.Duration
 	GCRetention       time.Duration
+	ScrubInterval     time.Duration
 }
 
 func DefaultConfig() Config {
@@ -20,6 +21,7 @@ func DefaultConfig() Config {
 		LeaseDuration:     60 * time.Second,
 		HeartbeatInterval: 5 * time.Second, // the paper does not give a number tho
 		GCRetention:       3 * 24 * time.Hour,
+		ScrubInterval:     time.Hour,
 	}
 }
 
@@ -31,6 +33,7 @@ func TestConfig() Config {
 		LeaseDuration:     2 * time.Second,
 		HeartbeatInterval: 200 * time.Millisecond,
 		GCRetention:       2 * time.Second,
+		ScrubInterval:     500 * time.Millisecond,
 	}
 }
 

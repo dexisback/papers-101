@@ -16,7 +16,8 @@ import (
 
 type cluster struct {
 	cfg       common.Config
-	masterDir string // NEW: where the master's oplog + checkpoint live
+	masterDir string   // NEW: where the master's oplog + checkpoint live
+	dirs      []string // each chunkserver's data dir, same order as servers
 	master    *master.Master
 	servers   []*chunkserver.ChunkServer
 	client    *client.Client
@@ -35,10 +36,11 @@ func startCluster(t *testing.T, n int) *cluster {
 	c := &cluster{cfg: cfg, masterDir: dir, master: m}
 	t.Cleanup(func() { c.master.Close() })
 	for i := 0; i < n; i++ {
+		dir := t.TempDir()
 		cs, err := chunkserver.New(cfg, chunkserver.Options{
 			Addr:       "127.0.0.1:0",
 			MasterAddr: m.Addr(),
-			Dir:        t.TempDir(),
+			Dir:        dir,
 			Rack:       fmt.Sprintf("rack%d", i),
 		})
 		if err != nil {
@@ -47,6 +49,7 @@ func startCluster(t *testing.T, n int) *cluster {
 		go cs.Serve()
 		t.Cleanup(func() { cs.Close() })
 		c.servers = append(c.servers, cs)
+		c.dirs = append(c.dirs, dir)
 	}
 
 	deadline := time.Now().Add(5 * time.Second)

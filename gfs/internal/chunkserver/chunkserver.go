@@ -38,7 +38,7 @@ func New(cfg common.Config, opts Options) (*ChunkServer, error) {
 	if opts.Capacity == 0 {
 		opts.Capacity = 100 << 30
 	}
-	st, err := openStore(opts.Dir)
+	st, err := openStore(opts.Dir, cfg.BlockSize)
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +75,7 @@ func (cs *ChunkServer) Addr() common.ServerAddr { return common.ServerAddr(cs.sr
 
 func (cs *ChunkServer) Serve() error {
 	go cs.heartbeatLoop()
+	go cs.scrubLoop()
 	return cs.srv.Serve()
 }
 
@@ -110,6 +111,7 @@ func (cs *ChunkServer) sendHeartbeat() {
 		FreeBytes:   max(0, cs.opts.Capacity-cs.store.used()),
 		Chunks:      cs.store.list(),
 		ExtendLease: cs.leasesToExtend(),
+		Corrupt:     cs.store.corrupted(),
 	}
 	var resp rpc.HeartbeatResp
 	if err := rpc.Call(cs.opts.MasterAddr, rpc.MethodHeartbeat, req, &resp); err != nil {

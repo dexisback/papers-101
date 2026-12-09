@@ -98,7 +98,7 @@ func TestHeartbeatReportsChunks(t *testing.T) {
 
 func TestStoreSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
-	s, err := openStore(dir)
+	s, err := openStore(dir, testBlock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestStoreSurvivesRestart(t *testing.T) {
 	s.writeAt(5, 0, []byte("abc"))
 	s.setVersion(5, 4)
 
-	s2, err := openStore(dir)
+	s2, err := openStore(dir, testBlock)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"gfs/internal/common"
-	"gfs/internal/rpc"
+	"github.com/dexisback/papers-101/gfs/internal/common"
+	"github.com/dexisback/papers-101/gfs/internal/rpc"
 )
 
 func appendTo(t *testing.T, servers []*ChunkServer, h common.ChunkHandle, id string, data []byte) rpc.AppendChunkResp {

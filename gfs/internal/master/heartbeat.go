@@ -87,6 +87,12 @@ func (m *Master) heartbeat(req *rpc.HeartbeatReq) (*rpc.HeartbeatResp, error) {
 		}
 	}
 	s.chunks = reported
+	for _, h := range req.Corrupt {
+		if c, ok := m.chunks[h]; ok && c.replicas[req.Addr] {
+			delete(c.replicas, req.Addr)
+		}
+		slog.Warn("chunkserver reported a corrupt replica", "server", req.Addr, "chunk", h)
+	}
 	resp := &rpc.HeartbeatResp{LeaseDuration: m.cfg.LeaseDuration}
 	for _, h := range req.ExtendLease {
 		c, ok := m.chunks[h]
