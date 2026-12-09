@@ -1,7 +1,9 @@
 package master
 
 import (
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/dexisback/papers-101/gfs/internal/common"
 	"github.com/dexisback/papers-101/gfs/internal/rpc"
@@ -17,20 +19,45 @@ type Master struct {
 	chunks     map[common.ChunkHandle]*chunk
 	servers    map[common.ServerAddr]*server
 	nextHandle common.ChunkHandle
+
+	//durability state: used by oplog.go
+	dir             string
+	log             *opLog
+	sinceCheckpoint int        //records since the last checkpoint
+	checkpointEvery int        //checkpoint after this many records
+	cpMu            sync.Mutex //cuz only one checkpoint at a time
+	leaseGraceUntil time.Time
 }
 
-func New(cfg common.Config, addr string) (*Master, error) {
+func New(cfg common.Config, addr string, dir string) (*Master, error) {
+	// srv, err := rpc.NewServer(addr)
+	// if err != nil {
+	// 	return nil, err
+	// }
+	m := &Master{
+		cfg:             cfg,
+		files:           make(map[string]*file),
+		chunks:          make(map[common.ChunkHandle]*chunk),
+		servers:         make(map[common.ServerAddr]*server),
+		dir:             dir,
+		checkpointEvery: defaultCheckpointEvery,
+	}
+
+	//first we rebuild state from disk first, only then open the network:
+	recovered, err := m.recover()
+	if err != nil {
+		return nil, fmt.Errorf("recover %s: %w", dir, err)
+	}
+	if recovered {
+		m.leaseGraceUntil = time.Now().Add(cfg.LeaseDuration)
+	}
+
 	srv, err := rpc.NewServer(addr)
 	if err != nil {
+		m.log.close()
 		return nil, err
 	}
-	m := &Master{
-		cfg:     cfg,
-		srv:     srv,
-		files:   make(map[string]*file),
-		chunks:  make(map[common.ChunkHandle]*chunk),
-		servers: make(map[common.ServerAddr]*server),
-	}
+	m.srv = srv
 
 	rpc.Handle(srv, rpc.MethodCreateFile, m.createFile)
 	rpc.Handle(srv, rpc.MethodDeleteFile, m.deleteFile)
@@ -45,4 +72,10 @@ func New(cfg common.Config, addr string) (*Master, error) {
 
 func (m *Master) Addr() string { return m.srv.Addr() }
 func (m *Master) Serve() error { return m.srv.Serve() }
-func (m *Master) Close() error { return m.srv.Close() }
+func (m *Master) Close() error {
+	err := m.srv.Close()
+	m.mu.Lock()
+	m.log.close()
+	m.mu.Unlock()
+	return err
+}

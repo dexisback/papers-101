@@ -15,23 +15,25 @@ import (
 )
 
 type cluster struct {
-	cfg     common.Config
-	master  *master.Master
-	servers []*chunkserver.ChunkServer
-	client  *client.Client
+	cfg       common.Config
+	masterDir string // NEW: where the master's oplog + checkpoint live
+	master    *master.Master
+	servers   []*chunkserver.ChunkServer
+	client    *client.Client
 }
 
 func startCluster(t *testing.T, n int) *cluster {
 	t.Helper()
 	cfg := common.TestConfig()
-	m, err := master.New(cfg, "127.0.0.1:0")
+	dir := t.TempDir()                            // NEW
+	m, err := master.New(cfg, "127.0.0.1:0", dir) // CHANGED: New takes a dir
 	if err != nil {
 		t.Fatal(err)
 	}
 	go m.Serve()
-	t.Cleanup(func() { m.Close() })
-
-	c := &cluster{cfg: cfg, master: m}
+	// CHANGED: close whichever master is current at the end (restartMaster swaps it)
+	c := &cluster{cfg: cfg, masterDir: dir, master: m}
+	t.Cleanup(func() { c.master.Close() })
 	for i := 0; i < n; i++ {
 		cs, err := chunkserver.New(cfg, chunkserver.Options{
 			Addr:       "127.0.0.1:0",
@@ -57,6 +59,31 @@ func startCluster(t *testing.T, n int) *cluster {
 	c.client = client.New(cfg, m.Addr())
 	return c
 }
+
+// NEW (start): restartMaster simulates a master crash + restart. The new
+// master listens on the SAME address, so chunkservers and the client keep
+// talking to it without being told anything.
+func (c *cluster) restartMaster(t *testing.T) {
+	t.Helper()
+	addr := c.master.Addr()
+	c.master.Close()
+	m, err := master.New(c.cfg, addr, c.masterDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go m.Serve()
+	c.master = m
+
+	deadline := time.Now().Add(5 * time.Second)
+	for m.LiveServers() < len(c.servers) {
+		if time.Now().After(deadline) {
+			t.Fatal("chunkservers did not re-register with the new master")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// NEW (end)
 
 func (c *cluster) server(addr common.ServerAddr) *chunkserver.ChunkServer {
 	for _, cs := range c.servers {
@@ -201,5 +228,31 @@ func TestWriteSurvivesDeadPrimary(t *testing.T) {
 	got, err := c.client.Read("/f", 0, int64(len(fresh)))
 	if err != nil || !bytes.Equal(got, fresh) {
 		t.Fatalf("read after failover wrong: err=%v", err)
+	}
+}
+
+// NEW (start): everything below is new
+func TestMasterRestart(t *testing.T) {
+	c := startCluster(t, 3)
+	data := randomBytes(int(c.cfg.ChunkSize) + 200*1024) // spans two chunks
+	c.client.Create("/f")
+	if err := c.client.Write("/f", 0, data); err != nil {
+		t.Fatal(err)
+	}
+
+	c.restartMaster(t)
+
+	// Metadata came back from the oplog, locations from heartbeats.
+	got, err := c.client.ReadFile("/f")
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("read after master restart: err=%v len=%d", err, len(got))
+	}
+	// Writes work too, once the lease grace period has passed (the client retries).
+	if err := c.client.Write("/f", 0, []byte("after")); err != nil {
+		t.Fatalf("write after master restart: %v", err)
+	}
+	head, _ := c.client.Read("/f", 0, 5)
+	if string(head) != "after" {
+		t.Fatalf("got %q", head)
 	}
 }

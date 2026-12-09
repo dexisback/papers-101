@@ -40,6 +40,12 @@ func (m *Master) findLeaseHolder(req *rpc.FindLeaseHolderReq) (*rpc.FindLeaseHol
 		m.mu.RUnlock()
 		return resp, nil
 	}
+	//right after restart, we wait out for any lease we may have
+	if time.Now().Before(m.leaseGraceUntil) {
+		m.mu.RUnlock()
+		return nil, fmt.Errorf("master recovering, no new leases until %s", m.leaseGraceUntil.Format(time.TimeOnly))
+	}
+
 	replicas := m.liveReplicas(c)
 	newVersion := c.version + 1
 	m.mu.RUnlock()
@@ -69,7 +75,12 @@ func (m *Master) findLeaseHolder(req *rpc.FindLeaseHolderReq) (*rpc.FindLeaseHol
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c.version = newVersion
+	// c.version = newVersion  //the new version is now logged (commit applies it, so the master remembers its after a restart)
+	//logged (commit applies it), so the master rememebers it after a restart
+	if err := m.commit(logRecord{Op: opVersion, Handle: handle, Version: newVersion}); err != nil {
+		return nil, err
+	}
+
 	c.primary = primary
 	c.secondaries = secondaries
 	c.leaseExpiry = time.Now().Add(m.cfg.LeaseDuration)

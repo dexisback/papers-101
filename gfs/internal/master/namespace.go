@@ -35,8 +35,10 @@ func (m *Master) createFile(req *rpc.CreateFileReq) (*rpc.Empty, error) {
 	if _, ok := m.files[req.Path]; ok {
 		return nil, fmt.Errorf("%s already exists", req.Path)
 	}
-	m.files[req.Path] = &file{}
-	return nil, nil
+	return nil, m.commit(logRecord{Op: opCreate, Path: req.Path})
+
+	// m.files[req.Path] = &file{}
+	// return nil, nil
 }
 
 func (m *Master) deleteFile(req *rpc.DeleteFileReq) (*rpc.Empty, error) {
@@ -45,8 +47,10 @@ func (m *Master) deleteFile(req *rpc.DeleteFileReq) (*rpc.Empty, error) {
 	if _, ok := m.files[req.Path]; !ok {
 		return nil, fmt.Errorf("%s not found", req.Path)
 	}
-	delete(m.files, req.Path)
-	return nil, nil
+	return nil, m.commit(logRecord{Op: opDelete, Path: req.Path})
+
+	// delete(m.files, req.Path)
+	// return nil, nil
 }
 
 func (m *Master) listFiles(req *rpc.ListFilesReq) (*rpc.ListFilesResp, error) {

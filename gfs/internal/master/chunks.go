@@ -67,8 +67,12 @@ func (m *Master) allocateChunk(path string, index int64) (common.ChunkHandle, er
 		return 0, fmt.Errorf("%s has %d chunks, cannot allocate index %d", path, len(f.chunks), index)
 	}
 	targets := m.pickServers(m.cfg.ReplicationFactor)
-	m.nextHandle++
-	handle := m.nextHandle
+	handle := m.nextHandle + 1
+	if err := m.commit(logRecord{Op: opHandle, Handle: handle}); err != nil {
+		m.mu.Unlock()
+		return 0, err
+	}
+	// handle := m.nextHandle
 	m.mu.Unlock()
 
 	if len(targets) == 0 {
@@ -91,9 +95,19 @@ func (m *Master) allocateChunk(path string, index int64) (common.ChunkHandle, er
 	if index < int64(len(f.chunks)) {
 		return f.chunks[index], nil
 	}
-	m.chunks[handle] = &chunk{version: initialVersion, replicas: created}
-	f.chunks = append(f.chunks, handle)
+	if m.files[path] != f {
+		return 0, fmt.Errorf("%s was deleted during chunk allocation", path)
+	}
+	rec := logRecord{Op: opChunk, Path: path, Handle: handle, Version: initialVersion}
+	if err := m.commit(rec); err != nil {
+		return 0, err
+	}
+	m.chunks[handle].replicas = created
+	// CHANGED (end)
 	return handle, nil
+	// m.chunks[handle] = &chunk{version: initialVersion, replicas: created}
+	// f.chunks = append(f.chunks, handle)
+	// return handle, nil
 }
 
 // pickServer returns up to n live chunkservers. and the emptiest server being the first one.

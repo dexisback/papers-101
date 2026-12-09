@@ -1,6 +1,7 @@
 package master
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/dexisback/papers-101/gfs/internal/common"
@@ -64,6 +65,11 @@ func (m *Master) heartbeat(req *rpc.HeartbeatReq) (*rpc.HeartbeatResp, error) {
 			continue
 		}
 		if info.Version > c.version {
+			rec := logRecord{Op: opVersion, Handle: info.Handle, Version: info.Version}
+			if err := m.commit(rec); err != nil {
+				slog.Error("adopting higher version", "chunk", info.Handle, "err", err)
+				continue
+			}
 			c.version = info.Version
 		}
 		if info.Version < c.version {

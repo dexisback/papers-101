@@ -27,7 +27,7 @@ func startMaster(t *testing.T) *Master {
 	cfg := common.TestConfig()
 	cfg.HeartbeatInterval = time.Second
 	cfg.LeaseDuration = 500 * time.Millisecond
-	m, err := New(cfg, "127.0.0.1:0")
+	m, err := New(cfg, "127.0.0.1:0", t.TempDir()) // CHANGED: New takes a metadata dir
 	if err != nil {
 		t.Fatal(err)
 	}
