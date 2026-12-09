@@ -94,3 +94,8 @@ func (c *Client) readChunk(path string, index, offset, length int64) ([]byte, er
 // 1: client turns (file , byte offset) into (file , chunkIndex)
 //2: asks master for that chunk ka handle + replica locations (cached)
 //3: reads the bytes directly from the replica
+
+//roles:
+//turns a byte into a chunk number
+//fetches the bytes straight from a chunkserver
+//if one replica is down it tries another, and if all fail it asks the master for a fresh list

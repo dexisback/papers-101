@@ -120,3 +120,9 @@ func (c *Client) forget(path string, index int64) {
 func (c *Client) nextDataID() string {
 	return fmt.Sprintf("%s-%d", c.id, c.seq.Add(1))
 }
+
+//roles:
+//set up the client and talk to master
+//handles the file commands (create, delete, list)
+//ask how many chunks does a file have
+//cache where each chunk lives so the master isnt asked every time

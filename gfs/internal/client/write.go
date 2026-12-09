@@ -70,3 +70,8 @@ func (c *Client) tryWrite(path string, index, offset int64, data []byte) error {
 	write := &rpc.WriteChunkReq{Handle: lease.Handle, DataID: id, Offset: offset}
 	return rpc.Call(string(lease.Primary), rpc.MethodWriteChunk, write, nil)
 }
+
+//roles:
+//cuts data at chunk boundaries
+//for each piece it asks the master who the primary is  -> pushes the data down the chain of replicas -> tells the primary to commit it
+//also retries until the write succeeds or the dead primary's lease runs out
