@@ -26,6 +26,8 @@ const (
 	opHandle  = "handle"
 	opChunk   = "chunk"
 	opVersion = "version"
+	opHide    = "hide"
+	opForget  = "forget"
 )
 
 // one logRecord is one line of history.
@@ -35,6 +37,7 @@ type logRecord struct {
 	Path    string              `json:",omitempty"`
 	Handle  common.ChunkHandle  `json:",omitempty"`
 	Version common.ChunkVersion `json:",omitempty"`
+	Time    int64               `json:",omitempty"`
 }
 
 //checkpoint data is the full persistenct state at a momment
@@ -241,7 +244,7 @@ func (m *Master) apply(r logRecord) {
 		m.nextHandle = max(m.nextHandle, r.Handle)
 	case opChunk:
 		m.nextHandle = max(m.nextHandle, r.Handle)
-		m.chunks[r.Handle] = &chunk{version: r.Version, replicas: make(map[common.ServerAddr]bool)}
+		m.chunks[r.Handle] = newChunk(r.Version)
 		if f, ok := m.files[r.Path]; ok {
 			f.chunks = append(f.chunks, r.Handle)
 		}
@@ -249,6 +252,14 @@ func (m *Master) apply(r logRecord) {
 		if c, ok := m.chunks[r.Handle]; ok {
 			c.version = r.Version
 		}
+
+	case opHide:
+		if f, ok := m.files[r.Path]; ok {
+			delete(m.files, r.Path)
+			m.files[hiddenName(r.Path, r.Time)] = f
+		}
+	case opForget:
+		delete(m.chunks, r.Handle)
 	}
 }
 
@@ -315,7 +326,8 @@ func (m *Master) recover() (bool, error) {
 		from = cp.LogGen
 		m.nextHandle = cp.NextHandle
 		for h, v := range cp.Versions {
-			m.chunks[h] = &chunk{version: v, replicas: make(map[common.ServerAddr]bool)}
+			// m.chunks[h] = &chunk{version: v, replicas: make(map[common.ServerAddr]bool)}
+			m.chunks[h] = newChunk(v)
 		}
 		for p, hs := range cp.Files {
 			m.files[p] = &file{chunks: hs}

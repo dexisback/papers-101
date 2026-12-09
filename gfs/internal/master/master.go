@@ -20,6 +20,8 @@ type Master struct {
 	servers    map[common.ServerAddr]*server
 	nextHandle common.ChunkHandle
 
+	pending map[common.ChunkHandle]bool
+
 	//durability state: used by oplog.go
 	dir             string
 	log             *opLog
@@ -27,6 +29,9 @@ type Master struct {
 	checkpointEvery int        //checkpoint after this many records
 	cpMu            sync.Mutex //cuz only one checkpoint at a time
 	leaseGraceUntil time.Time
+
+	done chan struct{} //closed by Close(), closes the bg loop of replicas.go
+	once sync.Once     //making Close() safe to be called twice
 }
 
 func New(cfg common.Config, addr string, dir string) (*Master, error) {
@@ -39,8 +44,10 @@ func New(cfg common.Config, addr string, dir string) (*Master, error) {
 		files:           make(map[string]*file),
 		chunks:          make(map[common.ChunkHandle]*chunk),
 		servers:         make(map[common.ServerAddr]*server),
+		pending:         make(map[common.ChunkHandle]bool),
 		dir:             dir,
 		checkpointEvery: defaultCheckpointEvery,
+		done:            make(chan struct{}),
 	}
 
 	//first we rebuild state from disk first, only then open the network:
@@ -71,8 +78,23 @@ func New(cfg common.Config, addr string, dir string) (*Master, error) {
 }
 
 func (m *Master) Addr() string { return m.srv.Addr() }
-func (m *Master) Serve() error { return m.srv.Serve() }
+
+func (m *Master) Serve() error {
+	go m.maintenanceLoop()
+	return m.srv.Serve()
+}
+
+//	func (m *Master) Close() error {
+//		err := m.srv.Close()
+//		m.mu.Lock()
+//		m.log.close()
+//		m.mu.Unlock()
+//		return err
+//	}
+//
+// close now closes the bg loop asw:
 func (m *Master) Close() error {
+	m.once.Do(func() { close(m.done) })
 	err := m.srv.Close()
 	m.mu.Lock()
 	m.log.close()

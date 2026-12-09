@@ -3,7 +3,6 @@ package master
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"time"
 
@@ -21,6 +20,8 @@ type chunk struct {
 	secondaries []common.ServerAddr
 	leaseExpiry time.Time
 	grantMu     sync.Mutex //serialises lease grants for this chunk
+
+	cloning map[common.ServerAddr]time.Time
 }
 
 func (c *chunk) hasLease() bool {
@@ -66,7 +67,7 @@ func (m *Master) allocateChunk(path string, index int64) (common.ChunkHandle, er
 		m.mu.Unlock()
 		return 0, fmt.Errorf("%s has %d chunks, cannot allocate index %d", path, len(f.chunks), index)
 	}
-	targets := m.pickServers(m.cfg.ReplicationFactor)
+	targets := m.pickServers(m.cfg.ReplicationFactor, nil)
 	handle := m.nextHandle + 1
 	if err := m.commit(logRecord{Op: opHandle, Handle: handle}); err != nil {
 		m.mu.Unlock()
@@ -110,16 +111,26 @@ func (m *Master) allocateChunk(path string, index int64) (common.ChunkHandle, er
 	// return handle, nil
 }
 
-// pickServer returns up to n live chunkservers. and the emptiest server being the first one.
-func (m *Master) pickServers(n int) []common.ServerAddr {
-	live := m.liveServers()
-	sort.Slice(live, func(i, j int) bool { return live[i].freeBytes > live[j].freeBytes })
-	if len(live) > n {
-		live = live[:n]
+// update: added pickserver to replicas.go
+
+// // pickServer returns up to n live chunkservers. and the emptiest server being the first one.
+// func (m *Master) pickServers(n int) []common.ServerAddr {
+// 	live := m.liveServers()
+// 	sort.Slice(live, func(i, j int) bool { return live[i].freeBytes > live[j].freeBytes })
+// 	if len(live) > n {
+// 		live = live[:n]
+// 	}
+// 	addrs := make([]common.ServerAddr, len(live))
+// 	for i, s := range live {
+// 		addrs[i] = s.addr
+// 	}
+// 	return addrs
+// }
+
+func newChunk(v common.ChunkVersion) *chunk {
+	return &chunk{
+		version:  v,
+		replicas: make(map[common.ServerAddr]bool),
+		cloning:  make(map[common.ServerAddr]time.Time),
 	}
-	addrs := make([]common.ServerAddr, len(live))
-	for i, s := range live {
-		addrs[i] = s.addr
-	}
-	return addrs
 }
