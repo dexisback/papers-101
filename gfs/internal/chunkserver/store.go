@@ -203,6 +203,16 @@ func (s *store) used() int64 {
 	return total
 }
 
+func (s *store) length(h common.ChunkHandle) (int64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.meta[h]
+	if !ok {
+		return 0, false
+	}
+	return m.length, true
+}
+
 //openstore sequence :
 //Skip any file that doesn't end in .chunk. strings.CutSuffix strips the suffix and returns ok=false if it wasn't there.
 //Parse the rest of the name as a number, which is the chunk handle. If it isn't a number, skip the file.
