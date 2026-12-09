@@ -259,3 +259,15 @@ func TestMasterRestart(t *testing.T) {
 		t.Fatalf("got %q", head)
 	}
 }
+
+// eventually polls cond until it's true, failing the test with msg after d.
+func eventually(t *testing.T, d time.Duration, msg string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting: %s", msg)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
