@@ -20,6 +20,7 @@ import (
 //	read   <path> [offset length]     print bytes (whole file if no range)
 //	put    <local-file> <path>        copy a local file into GFS
 //	get    <path> <local-file>        copy a GFS file to local disk
+//	snapshot <src> <dst>              instant copy of a file or directory
 
 func main() {
 	masterAddr := flag.String("master", "127.0.0.1:7000", "master address")
@@ -128,6 +129,12 @@ func run(c *client.Client, cmd string, args []string) error {
 		}
 		return os.WriteFile(args[1], data, 0o644)
 
+	case "snapshot":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: snapshot <src> <dst>")
+		}
+		return c.Snapshot(args[0], args[1])
+
 	default:
 		return fmt.Errorf("unknown command %q (try -h)", cmd)
 	}
@@ -144,5 +151,6 @@ commands:
   read   <path> [offset length]    print bytes (whole file if no range)
   put    <local-file> <path>       copy a local file into GFS
   get    <path> <local-file>       copy a GFS file to local disk
+  snapshot <src> <dst>             instant copy of a file or directory
 `)
 }

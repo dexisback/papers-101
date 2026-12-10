@@ -213,6 +213,7 @@ func (s *store) remove(h common.ChunkHandle) error {
 	}
 	delete(s.meta, h)
 	os.Remove(s.verPath(h))
+	os.Remove(s.crcPath(h))
 	return os.Remove(s.chunkPath(h))
 }
 

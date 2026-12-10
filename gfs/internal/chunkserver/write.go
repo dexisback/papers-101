@@ -65,6 +65,7 @@ type lease struct {
 	serial       uint64
 	expiry       time.Time
 	lastMutation time.Time
+	revoked      bool // set by revokeLease under mu; no mutation may run after it
 }
 
 // grantLease goes to the primary. checks version older toh nahi than the server, if older stale. if not, saves the new version to disk, and creates the in-memory lease
@@ -103,6 +104,22 @@ func (cs *ChunkServer) updateVersion(req *rpc.UpdateVersionReq) (*rpc.Empty, err
 	defer cs.mu.Unlock()
 	delete(cs.leases, req.Handle)
 	cs.applied[req.Handle] = 0
+	return nil, nil
+}
+
+// revokeLease is the master taking a lease back early, before a snapshot (paper 3.4).
+// taking l.mu waits for any running mutation to finish; marking it revoked makes every
+// later one fail, so the client goes back to the master (which will copy-on-write first).
+func (cs *ChunkServer) revokeLease(req *rpc.RevokeLeaseReq) (*rpc.Empty, error) {
+	cs.mu.Lock()
+	l, ok := cs.leases[req.Handle]
+	delete(cs.leases, req.Handle)
+	cs.mu.Unlock()
+	if ok {
+		l.mu.Lock()
+		l.revoked = true
+		l.mu.Unlock()
+	}
 	return nil, nil
 }
 
@@ -164,6 +181,9 @@ func (cs *ChunkServer) writeChunk(req *rpc.WriteChunkReq) (*rpc.Empty, error) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.revoked { // the master took the lease back while we waited for l.mu
+		return nil, fmt.Errorf("lease on chunk %d was revoked", req.Handle)
+	}
 	l.serial++
 	if err := cs.store.writeAt(req.Handle, req.Offset, data); err != nil {
 		return nil, err
@@ -216,6 +236,9 @@ func (cs *ChunkServer) applyMutation(req *rpc.ApplyMutationReq) (*rpc.Empty, err
 	cs.applied[req.Handle] = req.Serial
 	cs.mu.Unlock()
 
+	if req.Pad { // record didn't fit: pad to chunk end instead of writing it
+		data = make([]byte, cs.cfg.ChunkSize-req.Offset)
+	}
 	if err := cs.store.writeAt(req.Handle, req.Offset, data); err != nil {
 		return nil, err
 	}

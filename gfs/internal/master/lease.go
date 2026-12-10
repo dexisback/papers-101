@@ -26,6 +26,11 @@ func (m *Master) findLeaseHolder(req *rpc.FindLeaseHolderReq) (*rpc.FindLeaseHol
 	if err != nil {
 		return nil, err
 	}
+	// if a snapshot shares this chunk, give the file its own copy before anyone writes to it
+	handle, err = m.copyOnWrite(req.Path, req.ChunkIndex, handle)
+	if err != nil {
+		return nil, err
+	}
 
 	m.mu.RLock()
 	c := m.chunks[handle]

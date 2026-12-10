@@ -32,6 +32,7 @@ type ChunkServer struct {
 	mu      sync.Mutex
 	leases  map[common.ChunkHandle]*lease //chunks this server is primary for
 	applied map[common.ChunkHandle]uint64 //last serial applied per chunk, as a secondary
+	cloning map[common.ChunkHandle]bool   //clones in progress; kept out of heartbeats until done
 }
 
 func New(cfg common.Config, opts Options) (*ChunkServer, error) {
@@ -55,6 +56,7 @@ func New(cfg common.Config, opts Options) (*ChunkServer, error) {
 		pushed:  newPushBuffer(),
 		leases:  make(map[common.ChunkHandle]*lease),
 		applied: make(map[common.ChunkHandle]uint64),
+		cloning: make(map[common.ChunkHandle]bool),
 	}
 
 	rpc.Handle(srv, rpc.MethodCreateChunk, cs.createChunk)
@@ -64,6 +66,9 @@ func New(cfg common.Config, opts Options) (*ChunkServer, error) {
 	rpc.Handle(srv, rpc.MethodPushData, cs.pushData)
 	rpc.Handle(srv, rpc.MethodWriteChunk, cs.writeChunk)
 	rpc.Handle(srv, rpc.MethodApplyMutation, cs.applyMutation)
+	rpc.Handle(srv, rpc.MethodAppendChunk, cs.appendChunk)
+	rpc.Handle(srv, rpc.MethodRevokeLease, cs.revokeLease)
+	rpc.Handle(srv, rpc.MethodSnapshotChunk, cs.snapshotChunk)
 	return cs, nil
 }
 
@@ -109,7 +114,7 @@ func (cs *ChunkServer) sendHeartbeat() {
 		Addr:        cs.Addr(),
 		Rack:        cs.opts.Rack,
 		FreeBytes:   max(0, cs.opts.Capacity-cs.store.used()),
-		Chunks:      cs.store.list(),
+		Chunks:      cs.reportable(),
 		ExtendLease: cs.leasesToExtend(),
 		Corrupt:     cs.store.corrupted(),
 	}
@@ -121,6 +126,7 @@ func (cs *ChunkServer) sendHeartbeat() {
 	for _, h := range resp.LeaseExtended {
 		cs.extendLease(h, resp.LeaseDuration)
 	}
+	cs.handleOrders(&resp)
 }
 
 func (cs *ChunkServer) createChunk(req *rpc.CreateChunkReq) (*rpc.Empty, error) {

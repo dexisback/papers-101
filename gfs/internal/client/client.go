@@ -71,6 +71,11 @@ func (c *Client) List(prefix string) ([]string, error) {
 // numChunks asks the master how many chunks a file has.
 // why? because the master does NOT track exact byte length,
 // so Read uses this to know where the file ends, and Write uses it as a checker for ki does this file exist or no
+// Snapshot copies a file, or a whole directory tree, instantly (paper 3.4).
+func (c *Client) Snapshot(src, dst string) error {
+	return rpc.Call(c.master, rpc.MethodSnapshot, &rpc.SnapshotReq{Src: src, Dst: dst}, nil)
+}
+
 func (c *Client) numChunks(path string) (int64, error) {
 	var resp rpc.GetFileInfoResp
 	if err := rpc.Call(c.master, rpc.MethodGetFileInfo, &rpc.GetFileInfoReq{Path: path}, &resp); err != nil {
@@ -114,6 +119,18 @@ func (c *Client) locate(path string, index int64) (chunkLocations, error) {
 func (c *Client) forget(path string, index int64) {
 	c.mu.Lock()
 	delete(c.cache, chunkKey{path, index})
+	c.mu.Unlock()
+}
+
+// noteHandle is called after a successful write. if the master answered with a different
+// chunk handle than the cached one (copy-on-write gave this file a new chunk), drop the
+// cached entry, or the next read would go to the old chunk and miss the write.
+func (c *Client) noteHandle(path string, index int64, h common.ChunkHandle) {
+	key := chunkKey{path, index}
+	c.mu.Lock()
+	if loc, ok := c.cache[key]; ok && loc.handle != h {
+		delete(c.cache, key)
+	}
 	c.mu.Unlock()
 }
 

@@ -68,7 +68,11 @@ func (c *Client) tryWrite(path string, index, offset int64, data []byte) error {
 	}
 
 	write := &rpc.WriteChunkReq{Handle: lease.Handle, DataID: id, Offset: offset}
-	return rpc.Call(string(lease.Primary), rpc.MethodWriteChunk, write, nil)
+	if err := rpc.Call(string(lease.Primary), rpc.MethodWriteChunk, write, nil); err != nil {
+		return err
+	}
+	c.noteHandle(path, index, lease.Handle)
+	return nil
 }
 
 func (c *Client) Append(path string, data []byte) (int64, error) {
@@ -125,6 +129,7 @@ func (c *Client) tryAppend(path string, index int64, data []byte) (offset int64,
 	if err := rpc.Call(string(lease.Primary), rpc.MethodAppendChunk, appendReq, &resp); err != nil {
 		return 0, false, err
 	}
+	c.noteHandle(path, index, lease.Handle)
 	return resp.Offset, resp.ChunkFull, nil
 }
 

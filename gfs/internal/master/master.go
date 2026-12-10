@@ -32,6 +32,8 @@ type Master struct {
 
 	done chan struct{} //closed by Close(), closes the bg loop of replicas.go
 	once sync.Once     //making Close() safe to be called twice
+
+	ns *nsLocks //per-path read/write locks , used in namespace.go
 }
 
 func New(cfg common.Config, addr string, dir string) (*Master, error) {
@@ -48,6 +50,7 @@ func New(cfg common.Config, addr string, dir string) (*Master, error) {
 		dir:             dir,
 		checkpointEvery: defaultCheckpointEvery,
 		done:            make(chan struct{}),
+		ns:              newNSLocks(),
 	}
 
 	//first we rebuild state from disk first, only then open the network:
@@ -73,6 +76,7 @@ func New(cfg common.Config, addr string, dir string) (*Master, error) {
 	rpc.Handle(srv, rpc.MethodGetLocations, m.getChunkLocations)
 	rpc.Handle(srv, rpc.MethodFindLeaseHolder, m.findLeaseHolder)
 	rpc.Handle(srv, rpc.MethodHeartbeat, m.heartbeat)
+	rpc.Handle(srv, rpc.MethodSnapshot, m.takeSnapshot)
 
 	return m, nil
 }

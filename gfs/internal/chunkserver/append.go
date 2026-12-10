@@ -29,6 +29,9 @@ func (cs *ChunkServer) appendChunk(req *rpc.AppendChunkReq) (*rpc.AppendChunkRes
 
 	l.mu.Lock() //per lease mutex
 	defer l.mu.Unlock()
+	if l.revoked {
+		return nil, fmt.Errorf("lease on chunk %d was revoked", req.Handle)
+	}
 
 	// NOTE: the offset is wherever the PRIMARY's copy currently ends.
 	// The primary always applies first, so its copy is never shorter than a

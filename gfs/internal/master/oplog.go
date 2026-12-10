@@ -28,16 +28,20 @@ const (
 	opVersion = "version"
 	opHide    = "hide"
 	opForget  = "forget"
+	opSnap    = "snapshot" // snapshot: copy file metadata Path -> Dst, chunks shared
+	opCOW     = "cow"      // copy-on-write: Path now uses NewHandle in place of Handle
 )
 
 // one logRecord is one line of history.
 // a record looks like {"Op": "create", "Path": "/a"}
 type logRecord struct {
-	Op      string
-	Path    string              `json:",omitempty"`
-	Handle  common.ChunkHandle  `json:",omitempty"`
-	Version common.ChunkVersion `json:",omitempty"`
-	Time    int64               `json:",omitempty"`
+	Op        string
+	Path      string              `json:",omitempty"`
+	Handle    common.ChunkHandle  `json:",omitempty"`
+	Version   common.ChunkVersion `json:",omitempty"`
+	Time      int64               `json:",omitempty"`
+	Dst       string              `json:",omitempty"` // opSnap destination
+	NewHandle common.ChunkHandle  `json:",omitempty"` // opCOW copy
 }
 
 //checkpoint data is the full persistenct state at a momment
@@ -239,6 +243,13 @@ func (m *Master) apply(r logRecord) {
 	case opCreate:
 		m.files[r.Path] = &file{}
 	case opDelete:
+		if f, ok := m.files[r.Path]; ok {
+			for _, h := range f.chunks {
+				if c, ok := m.chunks[h]; ok {
+					c.refs--
+				}
+			}
+		}
 		delete(m.files, r.Path)
 	case opHandle:
 		m.nextHandle = max(m.nextHandle, r.Handle)
@@ -247,6 +258,7 @@ func (m *Master) apply(r logRecord) {
 		m.chunks[r.Handle] = newChunk(r.Version)
 		if f, ok := m.files[r.Path]; ok {
 			f.chunks = append(f.chunks, r.Handle)
+			m.chunks[r.Handle].refs = 1
 		}
 	case opVersion:
 		if c, ok := m.chunks[r.Handle]; ok {
@@ -260,6 +272,31 @@ func (m *Master) apply(r logRecord) {
 		}
 	case opForget:
 		delete(m.chunks, r.Handle)
+	case opSnap:
+		for _, src := range m.snapshotSources(r.Path) {
+			dst := r.Dst + strings.TrimPrefix(src, r.Path)
+			chunks := slices.Clone(m.files[src].chunks)
+			m.files[dst] = &file{chunks: chunks}
+			for _, h := range chunks {
+				if c, ok := m.chunks[h]; ok {
+					c.refs++
+				}
+			}
+		}
+	case opCOW:
+		m.nextHandle = max(m.nextHandle, r.NewHandle)
+		old, ok := m.chunks[r.Handle]
+		f, fok := m.files[r.Path]
+		if !ok || !fok {
+			break
+		}
+		if i := slices.Index(f.chunks, r.Handle); i >= 0 {
+			nc := newChunk(old.version)
+			nc.refs = 1
+			m.chunks[r.NewHandle] = nc
+			f.chunks[i] = r.NewHandle
+			old.refs--
+		}
 	}
 }
 
@@ -278,6 +315,13 @@ func (m *Master) snapshot(gen uint64) *checkpointData {
 		cp.Versions[h] = c.version
 	}
 	return cp
+}
+
+// Checkpoint forces a checkpoint now (tests use it); one at a time, like the automatic ones.
+func (m *Master) Checkpoint() error {
+	m.cpMu.Lock()
+	defer m.cpMu.Unlock()
+	return m.checkpoint()
 }
 
 // switch to a new log file after a checkpoint:
@@ -350,6 +394,7 @@ func (m *Master) recover() (bool, error) {
 		replayed += len(records)
 	}
 	found = found || replayed > 0
+	m.recountRefs() // checkpoints dont store ref counts
 
 	// 3. Fold everything into a new checkpoint and start a clean log after it.
 	// This also throws away any torn tail we skipped above.

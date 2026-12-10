@@ -22,6 +22,7 @@ type chunk struct {
 	grantMu     sync.Mutex //serialises lease grants for this chunk
 
 	cloning map[common.ServerAddr]time.Time
+	refs    int // files pointing at this chunk; >1 means shared by a snapshot
 }
 
 func (c *chunk) hasLease() bool {

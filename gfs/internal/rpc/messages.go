@@ -25,6 +25,7 @@ const (
 	MethodWriteChunk    = "ChunkServer.WriteChunk"
 	MethodAppendChunk   = "ChunkServer.AppendChunk"
 	MethodApplyMutation = "ChunkServer.ApplyMutation"
+	MethodRevokeLease   = "ChunkServer.RevokeLease"
 )
 
 // client -> master
@@ -36,6 +37,7 @@ type ListFilesReq struct{ Prefix string }
 type ListFilesResp struct{ Paths []string }
 
 type SnapshotReq struct{ Src, Dst string }
+type RevokeLeaseReq struct{ Handle common.ChunkHandle }
 
 type GetFileInfoReq struct{ Path string }
 type GetFileInfoResp struct{ NumChunks int64 }
