@@ -42,6 +42,7 @@ type logRecord struct {
 	Time      int64               `json:",omitempty"`
 	Dst       string              `json:",omitempty"` // opSnap destination
 	NewHandle common.ChunkHandle  `json:",omitempty"` // opCOW copy
+	Seq       uint64              `json:",omitempty"`
 }
 
 //checkpoint data is the full persistenct state at a momment
@@ -51,6 +52,7 @@ type checkpointData struct {
 	NextHandle common.ChunkHandle
 	Files      map[string][]common.ChunkHandle
 	Versions   map[common.ChunkHandle]common.ChunkVersion
+	Seq        uint64
 }
 
 // how many records between automatic checkpoints
@@ -219,13 +221,41 @@ func removeLogsBefore(dir string, gen uint64) {
 
 // related to master: commit/apply/recover/checkpoint
 // NOTE: a commit is the only way persisteny metadata changes at runtime
+//
+//	func (m *Master) commit(r logRecord) error {
+//		if err := m.log.append(r); err != nil {
+//			return fmt.Errorf("oplog: %w", err)
+//		}
+//		m.apply(r)
+//
+//		m.sinceCheckpoint++
+//		if m.sinceCheckpoint >= m.checkpointEvery && m.cpMu.TryLock() {
+//			go func() {
+//				defer m.cpMu.Unlock()
+//				if err := m.checkpoint(); err != nil {
+//					slog.Error("checkpoint failed", "err", err)
+//				}
+//			}()
+//		}
+//		return nil
+//	}
 func (m *Master) commit(r logRecord) error {
+	r.Seq = m.seq + 1
+	if err := m.persist(r); err != nil {
+		return err
+	}
+	return m.shipLog(r)
+}
+
+func (m *Master) persist(r logRecord) error {
 	if err := m.log.append(r); err != nil {
 		return fmt.Errorf("oplog: %w", err)
 	}
 	m.apply(r)
+	m.seq = r.Seq
 
 	m.sinceCheckpoint++
+
 	if m.sinceCheckpoint >= m.checkpointEvery && m.cpMu.TryLock() {
 		go func() {
 			defer m.cpMu.Unlock()
@@ -307,6 +337,7 @@ func (m *Master) snapshot(gen uint64) *checkpointData {
 		NextHandle: m.nextHandle,
 		Files:      make(map[string][]common.ChunkHandle, len(m.files)),
 		Versions:   make(map[common.ChunkHandle]common.ChunkVersion, len(m.chunks)),
+		Seq:        m.seq,
 	}
 	for p, f := range m.files {
 		cp.Files[p] = slices.Clone(f.chunks) // copy: the live slice keeps changing
@@ -348,6 +379,20 @@ func (m *Master) checkpoint() error {
 	return nil
 }
 
+func (m *Master) loadState(cp *checkpointData) {
+	m.files = make(map[string]*file, len(cp.Files))
+	m.chunks = make(map[common.ChunkHandle]*chunk, len(cp.Versions))
+	m.nextHandle = cp.NextHandle
+	m.seq = cp.Seq
+	for h, v := range cp.Versions {
+		m.chunks[h] = newChunk(v)
+	}
+	for p, hs := range cp.Files {
+		m.files[p] = &file{chunks: hs}
+	}
+	m.recountRefs() // refs aren't in the checkpoint, we derive them from the files
+}
+
 // recover rebuilds state from disk at startup
 func (m *Master) recover() (bool, error) {
 	if err := os.MkdirAll(m.dir, 0o755); err != nil {
@@ -368,14 +413,7 @@ func (m *Master) recover() (bool, error) {
 	if cp != nil {
 		found = true
 		from = cp.LogGen
-		m.nextHandle = cp.NextHandle
-		for h, v := range cp.Versions {
-			// m.chunks[h] = &chunk{version: v, replicas: make(map[common.ServerAddr]bool)}
-			m.chunks[h] = newChunk(v)
-		}
-		for p, hs := range cp.Files {
-			m.files[p] = &file{chunks: hs}
-		}
+		m.loadState(cp) //we moved the loading code into laodingState because shadow uses loadState asw
 	}
 
 	// 2. Replay every log generation the checkpoint doesn't cover, oldest first.
@@ -390,11 +428,11 @@ func (m *Master) recover() (bool, error) {
 		}
 		for _, r := range records {
 			m.apply(r)
+			m.seq = max(m.seq, r.Seq)
 		}
 		replayed += len(records)
 	}
 	found = found || replayed > 0
-	m.recountRefs() // checkpoints dont store ref counts
 
 	// 3. Fold everything into a new checkpoint and start a clean log after it.
 	// This also throws away any torn tail we skipped above.

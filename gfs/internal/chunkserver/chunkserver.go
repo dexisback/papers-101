@@ -16,7 +16,7 @@ type Options struct {
 	Dir        string
 	Rack       string
 	Capacity   int64 //bytes this server might hold, 0 means 100GB
-
+	Shadows    []string
 }
 
 type ChunkServer struct {
@@ -117,6 +117,10 @@ func (cs *ChunkServer) sendHeartbeat() {
 		Chunks:      cs.reportable(),
 		ExtendLease: cs.leasesToExtend(),
 		Corrupt:     cs.store.corrupted(),
+	}
+	//shadows get the same report so they know where chunks live. we make each caller run in its own goroutine.
+	for _, addr := range cs.opts.Shadows {
+		go rpc.Call(addr, rpc.MethodHeartbeat, req, &rpc.HeartbeatResp{})
 	}
 	var resp rpc.HeartbeatResp
 	if err := rpc.Call(cs.opts.MasterAddr, rpc.MethodHeartbeat, req, &resp); err != nil {

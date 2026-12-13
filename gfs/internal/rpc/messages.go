@@ -26,6 +26,8 @@ const (
 	MethodAppendChunk   = "ChunkServer.AppendChunk"
 	MethodApplyMutation = "ChunkServer.ApplyMutation"
 	MethodRevokeLease   = "ChunkServer.RevokeLease"
+	MethodReplicateLog  = "Master.ReplicateLog"
+	MethodInstallState  = "Master.InstallState"
 )
 
 // client -> master
@@ -174,4 +176,8 @@ type ApplyMutationReq struct {
 //grantlease goes to the chosen primary. it carries the new version, TTL, and all secondary ke address
 //updateversion goes to the secondaries
 
-//⚠️⚠️⚠️TODO; The log-shipping and shadow-master messages for §5.1.3 are left out on purpose. ⚠️⚠️⚠️
+//⚠️⚠️⚠️TODO; The log-shipping and shadow-master messages for §5.1.3 are left out on purpose. ⚠️⚠️⚠️  done now
+
+type ReplicateLogReq struct{ Record []byte }
+
+type InstallStateReq struct{ State []byte }

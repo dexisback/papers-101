@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/dexisback/papers-101/gfs/internal/client"
 	"github.com/dexisback/papers-101/gfs/internal/common"
@@ -24,6 +25,7 @@ import (
 
 func main() {
 	masterAddr := flag.String("master", "127.0.0.1:7000", "master address")
+	shadows := flag.String("shadows", "", "comma-separated shadow masters, used for reads when the master is down") // NEW
 	test := flag.Bool("test", false, "use small test sizes (must match the cluster)")
 	flag.Usage = usage
 	flag.Parse()
@@ -38,7 +40,8 @@ func main() {
 	if *test {
 		cfg = common.TestConfig()
 	}
-	c := client.New(cfg, *masterAddr)
+	// c := client.New(cfg, *masterAddr)
+	c := client.New(cfg, *masterAddr, splitList(*shadows)...) //also passes the shadows
 
 	if err := run(c, args[0], args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "gfs:", err)
@@ -153,4 +156,11 @@ commands:
   get    <path> <local-file>       copy a GFS file to local disk
   snapshot <src> <dst>             instant copy of a file or directory
 `)
+}
+
+func splitList(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }

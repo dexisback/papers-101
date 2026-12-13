@@ -7,6 +7,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/dexisback/papers-101/gfs/internal/chunkserver"
 	"github.com/dexisback/papers-101/gfs/internal/common"
@@ -15,6 +16,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7001", "address to listen on (must be dialable: use a real host, not :7001)")
 	masterAddr := flag.String("master", "127.0.0.1:7000", "master address")
+	shadows := flag.String("shadows", "", "comma-separated shadow master addresses (they get heartbeats too)")
 	dir := flag.String("dir", "", "directory to store chunks in (required)")
 	rack := flag.String("rack", "rack0", "rack label, used for replica placement later")
 	capacity := flag.Int64("capacity", 0, "bytes this server may hold (0 = 100 GB)")
@@ -40,6 +42,7 @@ func main() {
 	cs, err := chunkserver.New(cfg, chunkserver.Options{
 		Addr:       *addr,
 		MasterAddr: *masterAddr,
+		Shadows:    splitList(*shadows),
 		Dir:        *dir,
 		Rack:       *rack,
 		Capacity:   *capacity,
@@ -64,4 +67,11 @@ func setupLogging(verbose bool) {
 	}
 	h := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})
 	slog.SetDefault(slog.New(h))
+}
+
+func splitList(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }

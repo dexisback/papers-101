@@ -3,6 +3,7 @@ package client
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -28,24 +29,39 @@ type chunkLocations struct {
 }
 
 type Client struct {
-	cfg    common.Config
-	master string //master's address . like 127.0.0.1:7000 or smth
-	id     string
-	seq    atomic.Uint64
+	cfg     common.Config
+	master  string //master's address . like 127.0.0.1:7000 or smth
+	shadows []string
+	id      string
+	seq     atomic.Uint64
 
 	mu    sync.Mutex
 	cache map[chunkKey]chunkLocations //chunklocation map. mutex because plain map is not safe for concurrent use in go
 }
 
-func New(cfg common.Config, masterAddr string) *Client {
+func New(cfg common.Config, masterAddr string, shadows ...string) *Client {
 	var b [6]byte
 	rand.Read(b[:])
 	return &Client{
-		cfg:    cfg,
-		master: masterAddr,
-		id:     hex.EncodeToString(b[:]),
-		cache:  make(map[chunkKey]chunkLocations),
+		cfg:     cfg,
+		master:  masterAddr,
+		shadows: shadows,
+		id:      hex.EncodeToString(b[:]),
+		cache:   make(map[chunkKey]chunkLocations),
 	}
+}
+
+// ask for read from the primary (for a shadows), and if the primary doesnt respond, then ask for reads in turns from the other shadows
+func (c *Client) askForRead(method string, req, resp any) error {
+	var err error
+	for _, addr := range append([]string{c.master}, c.shadows...) {
+		err = rpc.Call(addr, method, req, resp)
+		var remote *rpc.RemoteError
+		if err == nil || errors.As(err, &remote) {
+			return err
+		}
+	}
+	return err
 }
 
 //---namespace operations:---
@@ -60,7 +76,8 @@ func (c *Client) Delete(path string) error {
 
 func (c *Client) List(prefix string) ([]string, error) {
 	var resp rpc.ListFilesResp
-	if err := rpc.Call(c.master, rpc.MethodListFiles, &rpc.ListFilesReq{Prefix: prefix}, &resp); err != nil {
+	// if err := rpc.Call(c.master, rpc.MethodListFiles, &rpc.ListFilesReq{Prefix: prefix}, &resp); err != nil {
+	if err := c.askForRead(rpc.MethodListFiles, &rpc.ListFilesReq{Prefix: prefix}, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Paths, nil
@@ -78,7 +95,8 @@ func (c *Client) Snapshot(src, dst string) error {
 
 func (c *Client) numChunks(path string) (int64, error) {
 	var resp rpc.GetFileInfoResp
-	if err := rpc.Call(c.master, rpc.MethodGetFileInfo, &rpc.GetFileInfoReq{Path: path}, &resp); err != nil {
+	// if err := rpc.Call(c.master, rpc.MethodGetFileInfo, &rpc.GetFileInfoReq{Path: path}, &resp); err != nil {
+	if err := c.askForRead(rpc.MethodGetFileInfo, &rpc.GetFileInfoReq{Path: path}, &resp); err != nil {
 		return 0, err
 	}
 	return resp.NumChunks, nil
@@ -99,7 +117,8 @@ func (c *Client) locate(path string, index int64) (chunkLocations, error) {
 	// 2. Miss or expired: ask the master.
 	var resp rpc.GetChunkLocationsResp
 	req := &rpc.GetChunkLocationsReq{Path: path, ChunkIndex: index}
-	if err := rpc.Call(c.master, rpc.MethodGetLocations, req, &resp); err != nil {
+	// if err := rpc.Call(c.master, rpc.MethodGetLocations, req, &resp); err != nil {
+	if err := c.askForRead(rpc.MethodGetLocations, req, &resp); err != nil { // CHANGED: was rpc.Call(c.master, ...)
 		return chunkLocations{}, err
 	}
 

@@ -21,6 +21,8 @@ type cluster struct {
 	master    *master.Master
 	servers   []*chunkserver.ChunkServer
 	client    *client.Client
+	shadow    *master.Master // NEW: set by addShadow (ha_test.go)
+	shadowDir string         // NEW
 }
 
 func startCluster(t *testing.T, n int) *cluster {
@@ -61,6 +63,21 @@ func startCluster(t *testing.T, n int) *cluster {
 	}
 	c.client = client.New(cfg, m.Addr())
 	return c
+}
+
+func (c *cluster) startServer(t *testing.T, addr, dir, rack string) *chunkserver.ChunkServer {
+	t.Helper()
+	opts := chunkserver.Options{Addr: addr, MasterAddr: c.master.Addr(), Dir: dir, Rack: rack}
+	if c.shadow != nil { // NEW: heartbeat to the shadow too
+		opts.Shadows = []string{c.shadow.Addr()}
+	}
+	cs, err := chunkserver.New(c.cfg, opts) // CHANGED: options built above
+	if err != nil {
+		t.Fatal(err)
+	}
+	go cs.Serve()
+	t.Cleanup(func() { cs.Close() })
+	return cs
 }
 
 // NEW (start): restartMaster simulates a master crash + restart. The new
