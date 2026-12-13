@@ -4,22 +4,8 @@ A Go implementation of the [Google File System (GFS)](https://research.google/pu
 
 ## Architecture
 
-```text
-                    +---------------------+
-   metadata RPCs    |   Primary Master    |--- sync oplog / checkpoint --->+-----------------+
-  +---------------->|  (in-memory state,  |                                |  Shadow Master  |
-  |                 |   oplog, leases)    |<-- heartbeats ---------------->|   (read-only)   |
-  v                 +---------------------+                                +-----------------+
-+--------+                     ^                                                    ^
-| Client |                     | heartbeats (locations, corrupt reports,            | fallback
-+--------+                     | lease extensions; replies carry Clone/Delete)    | reads
-  |                            v                                                    |
-  |  data push +    +---------------------+   chain push +                          |
-  +---------------->|  ChunkServer (Prim) |---------------->+---------------------+ |
-  |  write/append   +---------------------+   ApplyMutation | ChunkServer (Sec)   |-+
-  |  direct reads                                           +---------------------+
-  +------------------------------------------------------------------->^
-```
+<img width="1578" height="362" alt="image-new-new" src="https://github.com/user-attachments/assets/27d6da7f-6428-457a-946f-88d7215d176e" />
+
 
 - **Single master, chunkserver-hosted data**: the master owns the namespace, file-to-chunk mappings, chunk versions, leases, and placement decisions (`internal/master`). Chunk data flows directly between clients and chunkservers (`internal/client`, `internal/chunkserver`).
 - **Ephemeral chunk locations**: the master never persists which chunkserver holds which chunk; it reconstructs locations from periodic chunkserver heartbeats (`internal/master/heartbeat.go`).
