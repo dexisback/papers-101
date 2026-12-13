@@ -93,6 +93,28 @@ func (c *Client) Snapshot(src, dst string) error {
 	return rpc.Call(c.master, rpc.MethodSnapshot, &rpc.SnapshotReq{Src: src, Dst: dst}, nil)
 }
 
+// Undelete brings back a deleted file. hidden is its name under /.deleted/,
+// as List("/.deleted/") shows it.
+func (c *Client) Undelete(hidden string) error {
+	return rpc.Call(c.master, rpc.MethodUndelete, &rpc.UndeleteReq{Path: hidden}, nil)
+}
+
+// SetReplication sets how many copies each chunk of path should have.
+// Raise it for a "hot" file that many clients read at once.
+func (c *Client) SetReplication(path string, factor int) error {
+	return rpc.Call(c.master, rpc.MethodSetReplication, &rpc.SetReplicationReq{Path: path, Factor: factor}, nil)
+}
+
+// Status asks a master for its view of the cluster. Like other reads,
+// it falls back to a shadow when the primary is down.
+func (c *Client) Status() (*rpc.StatusResp, error) {
+	var resp rpc.StatusResp
+	if err := c.askForRead(rpc.MethodStatus, &rpc.Empty{}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 func (c *Client) numChunks(path string) (int64, error) {
 	var resp rpc.GetFileInfoResp
 	// if err := rpc.Call(c.master, rpc.MethodGetFileInfo, &rpc.GetFileInfoReq{Path: path}, &resp); err != nil {

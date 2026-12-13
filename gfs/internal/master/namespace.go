@@ -16,7 +16,8 @@ import (
 )
 
 type file struct {
-	chunks []common.ChunkHandle
+	chunks      []common.ChunkHandle
+	replication int // copies wanted per chunk; 0 means Config.ReplicationFactor
 }
 
 // slop handler: (/s)

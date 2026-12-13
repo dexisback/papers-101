@@ -68,7 +68,7 @@ func (m *Master) allocateChunk(path string, index int64) (common.ChunkHandle, er
 		m.mu.Unlock()
 		return 0, fmt.Errorf("%s has %d chunks, cannot allocate index %d", path, len(f.chunks), index)
 	}
-	targets := m.pickServers(m.cfg.ReplicationFactor, nil)
+	targets := m.pickServers(m.factorOf(f), nil)
 	handle := m.nextHandle + 1
 	if err := m.commit(logRecord{Op: opHandle, Handle: handle}); err != nil {
 		m.mu.Unlock()

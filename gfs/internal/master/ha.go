@@ -86,6 +86,7 @@ func (m *Master) registerShadowHandlers() {
 	rpc.Handle(m.srv, rpc.MethodListFiles, m.listFiles)
 	rpc.Handle(m.srv, rpc.MethodGetFileInfo, m.getFileInfo)
 	rpc.Handle(m.srv, rpc.MethodGetLocations, m.getChunkLocations)
+	rpc.Handle(m.srv, rpc.MethodStatus, m.status)
 	// Chunkservers heartbeat here too, so the shadow knows chunk locations.
 	rpc.Handle(m.srv, rpc.MethodHeartbeat, m.shadowHeartbeat)
 	// The primary feeds us its log.
@@ -96,6 +97,8 @@ func (m *Master) registerShadowHandlers() {
 	rejectOnShadow[rpc.DeleteFileReq](m, rpc.MethodDeleteFile)
 	rejectOnShadow[rpc.FindLeaseHolderReq](m, rpc.MethodFindLeaseHolder)
 	rejectOnShadow[rpc.SnapshotReq](m, rpc.MethodSnapshot)
+	rejectOnShadow[rpc.UndeleteReq](m, rpc.MethodUndelete)
+	rejectOnShadow[rpc.SetReplicationReq](m, rpc.MethodSetReplication)
 }
 
 func rejectOnShadow[Req any](m *Master, method string) {

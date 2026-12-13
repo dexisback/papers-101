@@ -16,18 +16,21 @@ const (
 	MethodFindLeaseHolder = "Master.FindLeaseHolder"
 	MethodHeartbeat       = "Master.Heartbeat"
 
-	MethodCreateChunk   = "ChunkServer.CreateChunk"
-	MethodGrantLease    = "ChunkServer.GrantLease"
-	MethodUpdateVersion = "ChunkServer.UpdateVersion"
-	MethodSnapshotChunk = "ChunkServer.SnapshotChunk"
-	MethodReadChunk     = "ChunkServer.ReadChunk"
-	MethodPushData      = "ChunkServer.PushData"
-	MethodWriteChunk    = "ChunkServer.WriteChunk"
-	MethodAppendChunk   = "ChunkServer.AppendChunk"
-	MethodApplyMutation = "ChunkServer.ApplyMutation"
-	MethodRevokeLease   = "ChunkServer.RevokeLease"
-	MethodReplicateLog  = "Master.ReplicateLog"
-	MethodInstallState  = "Master.InstallState"
+	MethodCreateChunk    = "ChunkServer.CreateChunk"
+	MethodGrantLease     = "ChunkServer.GrantLease"
+	MethodUpdateVersion  = "ChunkServer.UpdateVersion"
+	MethodSnapshotChunk  = "ChunkServer.SnapshotChunk"
+	MethodReadChunk      = "ChunkServer.ReadChunk"
+	MethodPushData       = "ChunkServer.PushData"
+	MethodWriteChunk     = "ChunkServer.WriteChunk"
+	MethodAppendChunk    = "ChunkServer.AppendChunk"
+	MethodApplyMutation  = "ChunkServer.ApplyMutation"
+	MethodRevokeLease    = "ChunkServer.RevokeLease"
+	MethodReplicateLog   = "Master.ReplicateLog"
+	MethodInstallState   = "Master.InstallState"
+	MethodUndelete       = "Master.Undelete"       // rename a deleted file back
+	MethodSetReplication = "Master.SetReplication" // per-file replication level
+	MethodStatus         = "Master.Status"         // diagnostics
 )
 
 // client -> master
@@ -39,6 +42,35 @@ type ListFilesReq struct{ Prefix string }
 type ListFilesResp struct{ Paths []string }
 
 type SnapshotReq struct{ Src, Dst string }
+
+// UndeleteReq names a hidden file, as "ls /.deleted/" lists it.
+type UndeleteReq struct{ Path string }
+
+type SetReplicationReq struct {
+	Path   string
+	Factor int
+}
+
+// StatusResp is a master's view of the cluster. Status takes an Empty request.
+type StatusResp struct {
+	Shadow          bool   // answered by a shadow master
+	Seq             uint64 // last operation log record applied
+	Files           int    // visible files
+	Deleted         int    // hidden files waiting for GC
+	Chunks          int
+	UnderReplicated int // chunks with fewer live copies than they should have
+	Lost            int // chunks with no live copy at all
+	Servers         []ServerStatus
+}
+
+type ServerStatus struct {
+	Addr      common.ServerAddr
+	Rack      string
+	Alive     bool
+	FreeBytes int64
+	Chunks    int
+}
+
 type RevokeLeaseReq struct{ Handle common.ChunkHandle }
 
 type GetFileInfoReq struct{ Path string }

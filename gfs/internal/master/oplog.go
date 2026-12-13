@@ -30,6 +30,8 @@ const (
 	opForget  = "forget"
 	opSnap    = "snapshot" // snapshot: copy file metadata Path -> Dst, chunks shared
 	opCOW     = "cow"      // copy-on-write: Path now uses NewHandle in place of Handle
+	opRename  = "rename"   // hidden file Path goes back to its old name Dst: undelete
+	opSetRepl = "setrep"   // file Path should have Factor copies of each chunk
 )
 
 // one logRecord is one line of history.
@@ -43,6 +45,7 @@ type logRecord struct {
 	Dst       string              `json:",omitempty"` // opSnap destination
 	NewHandle common.ChunkHandle  `json:",omitempty"` // opCOW copy
 	Seq       uint64              `json:",omitempty"`
+	Factor    int                 `json:",omitempty"` // replication level (opSetRepl)
 }
 
 //checkpoint data is the full persistenct state at a momment
@@ -53,6 +56,8 @@ type checkpointData struct {
 	Files      map[string][]common.ChunkHandle
 	Versions   map[common.ChunkHandle]common.ChunkVersion
 	Seq        uint64
+	// files with a non-default replication level (most files have none)
+	Replication map[string]int `json:",omitempty"`
 }
 
 // how many records between automatic checkpoints
@@ -306,7 +311,8 @@ func (m *Master) apply(r logRecord) {
 		for _, src := range m.snapshotSources(r.Path) {
 			dst := r.Dst + strings.TrimPrefix(src, r.Path)
 			chunks := slices.Clone(m.files[src].chunks)
-			m.files[dst] = &file{chunks: chunks}
+			// the copy keeps the source's replication level
+			m.files[dst] = &file{chunks: chunks, replication: m.files[src].replication}
 			for _, h := range chunks {
 				if c, ok := m.chunks[h]; ok {
 					c.refs++
@@ -327,6 +333,15 @@ func (m *Master) apply(r logRecord) {
 			f.chunks[i] = r.NewHandle
 			old.refs--
 		}
+	case opRename:
+		if f, ok := m.files[r.Path]; ok {
+			delete(m.files, r.Path)
+			m.files[r.Dst] = f
+		}
+	case opSetRepl:
+		if f, ok := m.files[r.Path]; ok {
+			f.replication = r.Factor
+		}
 	}
 }
 
@@ -341,6 +356,12 @@ func (m *Master) snapshot(gen uint64) *checkpointData {
 	}
 	for p, f := range m.files {
 		cp.Files[p] = slices.Clone(f.chunks) // copy: the live slice keeps changing
+		if f.replication != 0 {
+			if cp.Replication == nil {
+				cp.Replication = make(map[string]int)
+			}
+			cp.Replication[p] = f.replication
+		}
 	}
 	for h, c := range m.chunks {
 		cp.Versions[h] = c.version
@@ -388,7 +409,7 @@ func (m *Master) loadState(cp *checkpointData) {
 		m.chunks[h] = newChunk(v)
 	}
 	for p, hs := range cp.Files {
-		m.files[p] = &file{chunks: hs}
+		m.files[p] = &file{chunks: hs, replication: cp.Replication[p]}
 	}
 	m.recountRefs() // refs aren't in the checkpoint, we derive them from the files
 }

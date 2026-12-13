@@ -37,6 +37,7 @@ type Master struct {
 	ns       *nsLocks //per-path read/write locks , used in namespace.go
 	shadowOf string
 	replicas []string
+	wanted   map[common.ChunkHandle]int // copies each chunk should have (replicas.go); guarded by mu
 }
 
 func New(cfg common.Config, addr string, dir string) (*Master, error) {
@@ -132,6 +133,9 @@ func newMaster(cfg common.Config, addr, dir, shadowOf string) (*Master, error) {
 	rpc.Handle(srv, rpc.MethodFindLeaseHolder, m.findLeaseHolder)
 	rpc.Handle(srv, rpc.MethodHeartbeat, m.heartbeat)
 	rpc.Handle(srv, rpc.MethodSnapshot, m.takeSnapshot)
+	rpc.Handle(srv, rpc.MethodUndelete, m.undelete)
+	rpc.Handle(srv, rpc.MethodSetReplication, m.setReplication)
+	rpc.Handle(srv, rpc.MethodStatus, m.status)
 	return m, nil
 }
 

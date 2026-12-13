@@ -182,7 +182,10 @@ func (s *Server) serveConn(conn net.Conn) {
 
 		reply := s.dispatch(req)
 
-		slog.Debug("rpc", "method", req.Method, "from", conn.RemoteAddr().String(), //we log every RPC as per the paper
+		// Log every RPC request and reply (sizes, not the bytes themselves).
+		// Shown with -v, or written to the file given by -log.
+		slog.Debug("rpc", "method", req.Method, "from", conn.RemoteAddr().String(),
+			"req_bytes", len(req.Payload), "resp_bytes", len(reply.Payload),
 			"took", time.Since(start), "err", reply.Err)
 
 		out, err := encode(reply)

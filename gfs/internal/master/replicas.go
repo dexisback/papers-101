@@ -1,27 +1,43 @@
 package master
 
+// Replica management.
+//
+// The master owns every decision about where copies of a chunk live:
+//
+//   - Placement: new chunks go on servers with the most free space, spread
+//     over as many racks as possible, so one rack's switch or power failing
+//     doesn't take out every copy.
+//   - Re-replication: when a chunk has fewer live copies than the
+//     replication factor (a server died, a copy was corrupt or stale), the
+//     master picks a new server and tells it to copy the chunk from a
+//     healthy replica. Chunks that lost the most copies go first.
+//   - Rebalancing: from time to time, move a copy from the fullest server
+//     to the emptiest one. That's just "clone to the empty server", which
+//     makes the chunk over-replicated, and then "remove the extra copy from
+//     the fullest server".
+//   - Replication levels: each file can ask for its own number of copies,
+//     e.g. raising the replication factor of a hot file so reads spread
+//     over more servers.
+//
+// All three run in one background loop. Orders reach chunkservers inside
+// heartbeat replies (heartbeat.go), and the copying itself happens
+// chunkserver to chunkserver (chunkserver/maintenance.go). The master never
+// touches chunk data.
+
 import (
 	"cmp"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/dexisback/papers-101/gfs/internal/common"
 	"github.com/dexisback/papers-101/gfs/internal/rpc"
 )
 
-//the replica management
-// the master owns every decisions about where copies a chunk live:
-//	 placement
-//	re-replication
-//	 rebalancing
-
-//all three run in 1 bg loop. orders reach chunkservers embedded within the heartbeat replies, and the copying happens chunkserver to chunkserver
-
-//the master never touches chunk data
-
-// this loop runs re-replication, gc , and rebalancing once per heartbeat interval
+// maintenanceLoop runs GC, re-replication and rebalancing once per heartbeat interval.
 func (m *Master) maintenanceLoop() {
 	ticker := time.NewTicker(m.cfg.HeartbeatInterval)
 	defer ticker.Stop()
@@ -29,6 +45,7 @@ func (m *Master) maintenanceLoop() {
 		select {
 		case <-ticker.C:
 			m.mu.Lock()
+			m.noticeDeadServers()
 			m.collectGarbage()
 			m.replicate()
 			m.rebalance()
@@ -39,10 +56,12 @@ func (m *Master) maintenanceLoop() {
 	}
 }
 
-// how long a clone may take before it is considered failed
+// How long a clone may take before we give up on it and try elsewhere.
 func (m *Master) cloneTimeout() time.Duration { return 20 * m.cfg.HeartbeatInterval }
 
-// pickservers chooses up to n live servers for new replicas, skipping those in exclude.
+// pickServers chooses up to n live servers for new replicas, skipping those in
+// exclude. Most free space first, but one server per rack before reusing a
+// rack. Caller holds m.mu.
 func (m *Master) pickServers(n int, exclude map[common.ServerAddr]bool) []common.ServerAddr {
 	var candidates []*server
 	for _, s := range m.liveServers() {
@@ -80,7 +99,52 @@ func (m *Master) pickServers(n int, exclude map[common.ServerAddr]bool) []common
 	return picked
 }
 
-// replicate brings every chunk back to exactly replicationfactor copies
+// factorOf is how many copies of each chunk file f wants.
+func (m *Master) factorOf(f *file) int {
+	if f.replication > 0 {
+		return f.replication
+	}
+	return m.cfg.ReplicationFactor
+}
+
+// computeWanted works out every chunk's target copy count: the highest level
+// among the files that use it (after a snapshot, two files can share a
+// chunk). Chunks no file uses keep the default. Caller holds m.mu.
+func (m *Master) computeWanted() {
+	m.wanted = make(map[common.ChunkHandle]int, len(m.chunks))
+	for _, f := range m.files {
+		n := m.factorOf(f)
+		for _, h := range f.chunks {
+			m.wanted[h] = max(m.wanted[h], n)
+		}
+	}
+}
+
+// want returns chunk h's target copy count, as of the last computeWanted.
+func (m *Master) want(h common.ChunkHandle) int {
+	if n, ok := m.wanted[h]; ok {
+		return n
+	}
+	return m.cfg.ReplicationFactor
+}
+
+// setReplication handles the SetReplication RPC. Only the target changes
+// here; the background loop then adds or removes copies to match it.
+func (m *Master) setReplication(req *rpc.SetReplicationReq) (*rpc.Empty, error) {
+	if req.Factor < 1 {
+		return nil, fmt.Errorf("replication factor must be at least 1, got %d", req.Factor)
+	}
+	defer m.ns.lockForChange(req.Path)()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.files[req.Path]; !ok || strings.HasPrefix(req.Path, hiddenPrefix) {
+		return nil, fmt.Errorf("%s not found", req.Path)
+	}
+	return nil, m.commit(logRecord{Op: opSetRepl, Path: req.Path, Factor: req.Factor})
+}
+
+// replicate brings every chunk back to exactly as many copies as it wants.
+// Caller holds m.mu.
 func (m *Master) replicate() {
 	type need struct {
 		h    common.ChunkHandle
@@ -88,6 +152,7 @@ func (m *Master) replicate() {
 		live []common.ServerAddr
 	}
 	var under []need
+	m.computeWanted()
 
 	for h, c := range m.chunks {
 		// Forget clones that never finished, so they can be retried.
@@ -106,13 +171,14 @@ func (m *Master) replicate() {
 		switch {
 		case len(live) == 0:
 			// Every copy is gone; nothing to copy from.
-		case len(live)+len(c.cloning) < m.cfg.ReplicationFactor:
+		case len(live)+len(c.cloning) < m.want(h):
 			under = append(under, need{h, c, live})
-		case len(live) > m.cfg.ReplicationFactor && len(c.cloning) == 0:
+		case len(live) > m.want(h) && len(c.cloning) == 0:
 			m.removeExtraReplica(h, c, live)
 		}
 	}
 
+	// Most urgent first, i.e. the chunks missing the most copies.
 	sort.Slice(under, func(i, j int) bool { return len(under[i].live) < len(under[j].live) })
 
 	for _, u := range under {
@@ -130,13 +196,15 @@ func (m *Master) replicate() {
 				exclude[addr] = true
 			}
 		}
-		missing := m.cfg.ReplicationFactor - len(u.live) - len(u.c.cloning)
+		missing := m.want(u.h) - len(u.live) - len(u.c.cloning)
 		for _, target := range m.pickServers(missing, exclude) {
 			m.scheduleClone(u.h, u.c, u.live[0], target)
 		}
 	}
 }
 
+// scheduleClone queues "copy chunk h from source" for target's next heartbeat.
+// Caller holds m.mu.
 func (m *Master) scheduleClone(h common.ChunkHandle, c *chunk, source, target common.ServerAddr) {
 	s := m.servers[target]
 	s.clones = append(s.clones, rpc.CloneTask{Handle: h, Version: c.version, Source: source})
@@ -144,6 +212,8 @@ func (m *Master) scheduleClone(h common.ChunkHandle, c *chunk, source, target co
 	slog.Info("re-replicating chunk", "chunk", h, "from", source, "to", target)
 }
 
+// removeExtraReplica drops one copy of an over-replicated chunk: the one on
+// the server with the least free space. Caller holds m.mu.
 func (m *Master) removeExtraReplica(h common.ChunkHandle, c *chunk, live []common.ServerAddr) {
 	victim := slices.MinFunc(live, func(a, b common.ServerAddr) int {
 		return cmp.Compare(m.servers[a].freeBytes, m.servers[b].freeBytes)
@@ -153,6 +223,10 @@ func (m *Master) removeExtraReplica(h common.ChunkHandle, c *chunk, live []commo
 	slog.Info("removing extra replica", "chunk", h, "from", victim)
 }
 
+// rebalance moves one chunk from the fullest live server to the emptiest when
+// their free space differs by more than one chunk. It moves at most one chunk
+// at a time cluster-wide, so a new empty server fills up gradually instead of
+// being hit with every copy at once. Caller holds m.mu.
 func (m *Master) rebalance() {
 	for _, c := range m.chunks {
 		if len(c.cloning) > 0 {
@@ -181,7 +255,7 @@ func (m *Master) rebalance() {
 		if !ok || c.hasLease() || c.replicas[emptiest.addr] {
 			continue
 		}
-		if len(m.liveReplicas(c)) != m.cfg.ReplicationFactor {
+		if len(m.liveReplicas(c)) != m.want(h) {
 			continue // under- or over-replicated chunks are replicate()'s job
 		}
 		// Copy to the empty server. The chunk is then over-replicated, and
@@ -190,5 +264,3 @@ func (m *Master) rebalance() {
 		return
 	}
 }
-
-// rebalance moves one chunk at a time towards balance. If any clone or delete is still in flight, it waits. Otherwise it compares the fullest and emptiest live servers. If they differ by more than one chunk's worth, it finds a chunk on the fullest server that is properly replicated,

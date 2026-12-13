@@ -5,6 +5,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -18,13 +19,14 @@ func main() {
 	masterAddr := flag.String("master", "127.0.0.1:7000", "master address")
 	shadows := flag.String("shadows", "", "comma-separated shadow master addresses (they get heartbeats too)")
 	dir := flag.String("dir", "", "directory to store chunks in (required)")
-	rack := flag.String("rack", "rack0", "rack label, used for replica placement later")
+	rack := flag.String("rack", "rack0", "rack label, used for rack-aware replica placement")
 	capacity := flag.Int64("capacity", 0, "bytes this server may hold (0 = 100 GB)")
 	test := flag.Bool("test", false, "use small test sizes (must match the master)")
 	verbose := flag.Bool("v", false, "log every RPC")
+	logFile := flag.String("log", "", "write logs as JSON lines to this file instead of stderr")
 	flag.Parse()
 
-	setupLogging(*verbose)
+	setupLogging(*verbose, *logFile)
 
 	if *dir == "" {
 		// Each chunkserver needs its OWN directory. Two servers sharing one
@@ -60,12 +62,21 @@ func main() {
 	}
 }
 
-func setupLogging(verbose bool) {
+func setupLogging(verbose bool, path string) {
 	level := slog.LevelInfo
 	if verbose {
 		level = slog.LevelDebug
 	}
-	h := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})
+	opts := &slog.HandlerOptions{Level: level}
+	var h slog.Handler = slog.NewTextHandler(os.Stderr, opts)
+	if path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "open log file:", err)
+			os.Exit(1)
+		}
+		h = slog.NewJSONHandler(f, opts)
+	}
 	slog.SetDefault(slog.New(h))
 }
 

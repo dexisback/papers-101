@@ -85,3 +85,33 @@ func TestCorruptReplicaIsNeverServed(t *testing.T) {
 		t.Fatalf("want the 2 good replicas left, got %v", loc.Replicas)
 	}
 }
+
+// Regression test for the bug the chaos test found. A secondary whose copy is
+// corrupt is still alive, so the master used to keep extending the primary's
+// lease; every write to the chunk then failed until the writer gave up. Now
+// the master lets that lease expire, and the next lease goes to the good
+// copies only.
+func TestWriteSurvivesCorruptSecondary(t *testing.T) {
+	c := startCluster(t, 3)
+	c.client.Create("/f")
+	if err := c.client.Write("/f", 0, randomBytes(100*1024)); err != nil {
+		t.Fatal(err)
+	}
+	var lease rpc.FindLeaseHolderResp
+	req := &rpc.FindLeaseHolderReq{Path: "/f", ChunkIndex: 0}
+	if err := rpc.Call(c.master.Addr(), rpc.MethodFindLeaseHolder, req, &lease); err != nil {
+		t.Fatal(err)
+	}
+	c.corruptReplica(t, lease.Secondaries[0], lease.Handle, 10)
+	eventually(t, 3*time.Second, "master drops the corrupt copy", func() bool {
+		return !slices.Contains(c.locations(t, "/f", 0).Replicas, lease.Secondaries[0])
+	})
+
+	// Keep writing: this must get through within the client's retry window.
+	if err := c.client.Write("/f", 0, []byte("still writable")); err != nil {
+		t.Fatalf("write with a corrupt secondary never recovered: %v", err)
+	}
+	if got := mustRead(t, c, "/f"); !bytes.HasPrefix(got, []byte("still writable")) {
+		t.Fatalf("got %q", got[:14])
+	}
+}

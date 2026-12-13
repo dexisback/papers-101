@@ -104,3 +104,64 @@ func TestGarbageIsRemovedFromDisk(t *testing.T) {
 	}
 	eventually(t, c.cfg.GCRetention+10*time.Second, "chunk files removed", func() bool { return !onDisk() })
 }
+
+func replicaHolds(addr common.ServerAddr, h common.ChunkHandle, want []byte) bool {
+	var resp rpc.ReadChunkResp
+	req := &rpc.ReadChunkReq{Handle: h, Offset: 0, Length: int64(len(want))}
+	return rpc.Call(string(addr), rpc.MethodReadChunk, req, &resp) == nil && bytes.Equal(resp.Data, want)
+}
+
+// Until GC runs, a deleted file can be renamed back, data and all.
+func TestUndeleteBringsFileBack(t *testing.T) {
+	c := startCluster(t, 3)
+	data := randomBytes(150 * 1024)
+	c.client.Create("/oops")
+	if err := c.client.Write("/oops", 0, data); err != nil {
+		t.Fatal(err)
+	}
+	c.client.Delete("/oops")
+
+	hidden, _ := c.client.List("/.deleted/")
+	if len(hidden) != 1 {
+		t.Fatalf("hidden files: %v", hidden)
+	}
+	if err := c.client.Undelete(hidden[0]); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(mustRead(t, c, "/oops"), data) {
+		t.Fatal("undeleted file lost its data")
+	}
+	// It's a normal file again, so GC must leave it alone.
+	time.Sleep(c.cfg.GCRetention + time.Second)
+	if !bytes.Equal(mustRead(t, c, "/oops"), data) {
+		t.Fatal("GC removed an undeleted file")
+	}
+}
+
+// A "hot" file can ask for more copies, and later fewer.
+func TestPerFileReplication(t *testing.T) {
+	c := startCluster(t, 5)
+	data := randomBytes(100 * 1024)
+	c.client.Create("/hot")
+	if err := c.client.Write("/hot", 0, data); err != nil {
+		t.Fatal(err)
+	}
+	copies := func() int { return len(c.locations(t, "/hot", 0).Replicas) }
+
+	if err := c.client.SetReplication("/hot", 5); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 15*time.Second, "5 copies of the hot file", func() bool { return copies() == 5 })
+
+	if err := c.client.SetReplication("/hot", 2); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 15*time.Second, "back down to 2 copies", func() bool { return copies() == 2 })
+
+	loc := c.locations(t, "/hot", 0)
+	for _, addr := range loc.Replicas {
+		if !replicaHolds(addr, loc.Handle, data) {
+			t.Fatalf("replica %s doesn't hold the data", addr)
+		}
+	}
+}
