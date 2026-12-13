@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"flag"
 	"fmt"
+	mrand "math/rand/v2"
 	"os"
 	"strconv"
 	"strings"
