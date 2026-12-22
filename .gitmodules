@@ -4,3 +4,6 @@
 [submodule "raft-animation"]
 	path = raft-animation
 	url = https://github.com/dexisback/raft-animation.git
+[submodule "dappper"]
+	path = dappper
+	url = https://github.com/dexisback/dappper.git
