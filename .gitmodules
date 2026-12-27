@@ -7,3 +7,6 @@
 [submodule "dappper"]
 	path = dappper
 	url = https://github.com/dexisback/dappper.git
+[submodule "percylater"]
+	path = percylater
+	url = https://github.com/dexisback/percylater.git
