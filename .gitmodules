@@ -10,3 +10,6 @@
 [submodule "percylater"]
 	path = percylater
 	url = https://github.com/dexisback/percylater.git
+[submodule "SaaT"]
+	path = SaaT
+	url = https://github.com/dexisback/SaaT.git
